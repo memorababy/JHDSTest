@@ -1530,6 +1530,7 @@ class MemoryEngine:
                     raw_query=raw_query,
                     q_norm=q_norm,
                     expanded_terms=local_syns,
+                    top_k=top_k,
                 )
 
                 # Rare fallback: for short multiword queries with no initial hits,
@@ -1550,6 +1551,7 @@ class MemoryEngine:
                             raw_query=raw_query,
                             q_norm=q_norm,
                             expanded_terms=list(dict.fromkeys(local_syns + llm_terms)),
+                            top_k=top_k,
                         )
 
             # LLM inference runs outside the engine-wide database lock so ingestion
@@ -1580,7 +1582,12 @@ class MemoryEngine:
         raw_query: str,
         q_norm: str,
         expanded_terms: list[str] | None = None,
+        top_k: int | None = None,
     ) -> list[dict[str, Any]]:
+        pool_size = max(
+            CANDIDATE_POOL_PER_SIGNAL,
+            int(top_k) if top_k is not None else CANDIDATE_POOL_PER_SIGNAL,
+        )
         ranks: dict[str, dict[int, int]] = {
             "word": {},
             "trigram": {},
@@ -1616,7 +1623,7 @@ class MemoryEngine:
                     ORDER BY bm
                     LIMIT ?
                     """,
-                    (prefix_q, CANDIDATE_POOL_PER_SIGNAL),
+                    (prefix_q, pool_size),
                 ).fetchall()
                 w_rank = 1
                 for row in rows:
@@ -1635,7 +1642,7 @@ class MemoryEngine:
                 ORDER BY bm
                 LIMIT ?
                 """,
-                (word_q, CANDIDATE_POOL_PER_SIGNAL),
+                (word_q, pool_size),
             ).fetchall()
             w_rank = 1
             for row in rows:
@@ -1658,7 +1665,7 @@ class MemoryEngine:
                         ORDER BY bm
                         LIMIT ?
                         """,
-                        (syn_q, CANDIDATE_POOL_PER_SIGNAL),
+                        (syn_q, pool_size),
                     ).fetchall()
                     s_rank = max(8, len(ranks["word"]) + 4)
                     for row in syn_rows:
@@ -1687,7 +1694,7 @@ class MemoryEngine:
                 ORDER BY bm
                 LIMIT ?
                 """,
-                (tri_q, CANDIDATE_POOL_PER_SIGNAL),
+                (tri_q, pool_size),
             ).fetchall()
             for r_idx, row in enumerate(rows, start=1):
                 ranks["trigram"][int(row["chunk_id"])] = r_idx
@@ -1705,7 +1712,7 @@ class MemoryEngine:
                     ORDER BY bm25(fts_trigram)
                     LIMIT ?
                     """,
-                    (typo_q, CANDIDATE_POOL_PER_SIGNAL),
+                    (typo_q, pool_size),
                 ).fetchall()
                 q_toks_typo = [t for t in content_tokens(q_norm) if len(t) >= 4]
                 kept_rank = 1
@@ -1747,15 +1754,15 @@ class MemoryEngine:
 
         q_vecs = embedder.encode_queries(q_chunks)
         vec_idx = self._get_vec_index(conn, resolved_db, embedder)
-        chunk_vec_sims, best_cue_idx = vec_idx.search_chunks(q_vecs, CANDIDATE_POOL_PER_SIGNAL)
-        fact_vec_sims = vec_idx.search_facts(q_vecs, CANDIDATE_POOL_PER_SIGNAL)
+        chunk_vec_sims, best_cue_idx = vec_idx.search_chunks(q_vecs, pool_size)
+        fact_vec_sims = vec_idx.search_facts(q_vecs, pool_size)
 
         merged_vec_sims: dict[int, float] = dict(chunk_vec_sims)
         for fcid, fsim in fact_vec_sims.items():
             if fcid not in merged_vec_sims or fsim > merged_vec_sims[fcid]:
                 merged_vec_sims[fcid] = fsim
 
-        sorted_vec = sorted(merged_vec_sims.items(), key=lambda x: x[1], reverse=True)[:CANDIDATE_POOL_PER_SIGNAL]
+        sorted_vec = sorted(merged_vec_sims.items(), key=lambda x: x[1], reverse=True)[:pool_size]
         for r_idx, (cid, sim) in enumerate(sorted_vec, start=1):
             ranks["vector"][cid] = r_idx
             vec_sims[cid] = max(0.0, float(sim))
@@ -1820,7 +1827,7 @@ class MemoryEngine:
                 if cid not in ent_chunk_scores or escore > ent_chunk_scores[cid]:
                     ent_chunk_scores[cid] = escore
             for r_idx, (cid, _) in enumerate(
-                sorted(ent_chunk_scores.items(), key=lambda x: x[1], reverse=True)[:CANDIDATE_POOL_PER_SIGNAL],
+                sorted(ent_chunk_scores.items(), key=lambda x: x[1], reverse=True)[:pool_size],
                 start=1,
             ):
                 ranks["entity"][cid] = r_idx
@@ -1905,7 +1912,7 @@ class MemoryEngine:
                 frontier = next_frontier
 
             for r_idx, (cid, _) in enumerate(
-                sorted(hop_chunk_scores.items(), key=lambda x: x[1], reverse=True)[:CANDIDATE_POOL_PER_SIGNAL],
+                sorted(hop_chunk_scores.items(), key=lambda x: x[1], reverse=True)[:pool_size],
                 start=1,
             ):
                 ranks["link"][cid] = r_idx
@@ -2146,7 +2153,7 @@ class MemoryEngine:
                     scored.append((fb_cid, round(max(0.41, 0.48 - 0.01 * idx_fb), 4), ["vector"]))
 
         scored.sort(key=lambda x: x[1], reverse=True)
-        top_scored = scored[: CANDIDATE_POOL_PER_SIGNAL * 5]
+        top_scored = scored[: pool_size * 5]
         if not top_scored:
             return []
 
