@@ -35,3 +35,25 @@ jobs:
       - name: Run RAM (<1 GB), speed (<=100 ms p95), and accuracy (>=90% Recall@10) benchmarks
         run: |
           PYTHONPATH=. python benchmarks/run_benchmarks.py
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install frontend dependencies
+        run: npm install --no-package-lock --no-audit --no-fund
+
+      - name: Run TypeScript API and formatter tests
+        run: npm run test:frontend
+
+      - name: Type-check and build the web workbench
+        run: |
+          npm run lint
+          npm run build

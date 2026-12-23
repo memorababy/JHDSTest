@@ -2,6 +2,24 @@
 
 A lightweight, offline-capable, single-file SQLite associative long-term memory system for AI agents.
 
+## Repository Layout
+
+```text
+.
+├── memory_engine/          # Python memory engine package and CLI
+├── src/                    # React + TypeScript web workbench
+│   ├── components/          # Recall, ingest, inspector, and navigation UI
+│   └── utils/               # API client and display/data formatters
+├── tests/
+│   ├── python/              # Memory engine tests
+│   └── frontend/            # TypeScript API and formatter tests
+├── benchmarks/              # Reproducible performance/recall benchmarks
+├── .github/workflows/       # CI and manual fine-tuning workflows
+├── server.ts                # Express API host and Python worker launcher
+├── index.html               # Vite application entry document
+└── requirements.txt         # Pinned Python dependencies
+```
+
 ## Architecture & Pinned Stack
 
 - **Runtime**: Python 3.11 (single long-lived local process so models load once in RAM)
@@ -20,7 +38,7 @@ A lightweight, offline-capable, single-file SQLite associative long-term memory 
 Per project instructions, we benchmarked **EmbeddingGemma 2** (`onnx-community/embeddinggemma-2-ONNX`, `model_q4.onnx`) vs **`bge-small-en-v1.5`** (`Xenova/bge-small-en-v1.5`, `model_quantized.onnx`) on a 4-core CPU:
 
 | Metric | `embeddinggemma-2` (q4 ONNX) | `bge-small-en-v1.5` (q8 ONNX) |
-|---|---|---|
+|---|---:|---:|
 | Single 50-word embed latency | 85.48 ms | **7.96 ms** |
 | Embedder RSS alone | 517.5 MB | **221.3 MB** |
 | Combined RSS (+ LFM2.5-350M) | 908.2 MB | **605.4 MB** |
@@ -73,11 +91,18 @@ PYTHONPATH=. python -m memory_engine.cli remember "Milo loves peanut butter." --
 ## Running Tests, Benchmarks & Web Workbench
 
 ```bash
-# Unit, schema, byte-for-byte, fuzz, and LLM tests
-PYTHONPATH=. .venv/bin/pytest -v tests/
+# Python unit, schema, byte-for-byte, fuzz, and LLM tests
+PYTHONPATH=. python -m pytest -v tests/python/
+
+# TypeScript API and formatter tests
+npm run test:frontend
+
+# Type-check and build the web workbench
+npm run lint
+npm run build
 
 # Full 10k & 100k benchmarks
-PYTHONPATH=. .venv/bin/python benchmarks/run_benchmarks.py
+PYTHONPATH=. python benchmarks/run_benchmarks.py
 
 # Web workbench on port 3000
 npm run dev

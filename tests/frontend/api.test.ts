@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ApiError, fetchJsonWithRetry, formatErrorMessage, parseApiResponse } from './api';
+import { ApiError, fetchJsonWithRetry, formatErrorMessage, parseApiResponse } from '../../src/utils/api.ts';
 
 test('parseApiResponse handles plain-text Rate exceeded. 429 without JSON SyntaxError', async () => {
   const res = new Response('Rate exceeded.', {
