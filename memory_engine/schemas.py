@@ -57,6 +57,7 @@ ENRICH_SCHEMA: dict[str, Any] = {
         "db_path": {"type": "string"},
         "chunks_processed": {"type": "integer", "minimum": 0},
         "chunks_remaining": {"type": "integer", "minimum": 0},
+        "fact_vectors_indexed": {"type": "integer", "minimum": 0},
         "facts_added": {"type": "integer", "minimum": 0},
         "entities_added": {"type": "integer", "minimum": 0},
         "links_added": {"type": "integer", "minimum": 0},
@@ -67,6 +68,7 @@ ENRICH_SCHEMA: dict[str, Any] = {
         "db_path",
         "chunks_processed",
         "chunks_remaining",
+        "fact_vectors_indexed",
         "facts_added",
         "entities_added",
         "links_added",
@@ -117,11 +119,11 @@ RETRIEVE_SCHEMA: dict[str, Any] = {
     "properties": {
         "status": {"type": "string", "const": "ok"},
         "db_path": {"type": "string"},
-        "mode": {"type": "string", "enum": ["fast", "deep"]},
         "results": {"type": "array", "items": RESULT_ITEM_SCHEMA},
+        "llm_reranked": {"type": "boolean"},
         "took_ms": {"type": "number", "minimum": 0},
     },
-    "required": ["status", "db_path", "mode", "results", "took_ms"],
+    "required": ["status", "db_path", "results", "took_ms"],
     "additionalProperties": False,
 }
 
@@ -130,12 +132,12 @@ REMEMBER_SCHEMA: dict[str, Any] = {
     "properties": {
         "status": {"type": "string", "const": "ok"},
         "db_path": {"type": "string"},
-        "mode": {"type": "string", "enum": ["fast", "deep"]},
         "results": {"type": "array", "items": RESULT_ITEM_SCHEMA},
+        "llm_reranked": {"type": "boolean"},
         "ingest": INGEST_SCHEMA,
         "took_ms": {"type": "number", "minimum": 0},
     },
-    "required": ["status", "db_path", "mode", "results", "ingest", "took_ms"],
+    "required": ["status", "db_path", "results", "llm_reranked", "ingest", "took_ms"],
     "additionalProperties": False,
 }
 

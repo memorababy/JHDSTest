@@ -212,6 +212,15 @@ def _ensure_schema(
             )
             """
         )
+        conn.execute(
+            f"""
+            CREATE VIRTUAL TABLE vec_facts USING vec0(
+                fact_id INTEGER PRIMARY KEY,
+                embedding float[{int(dim)}] distance_metric=cosine,
+                chunk_id INTEGER
+            )
+            """
+        )
 
         meta_rows = [
             ("schema_version", SCHEMA_VERSION),
@@ -255,6 +264,21 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         with transaction(conn):
             for s in stmts:
                 conn.execute(s)
+
+    # Disk-backed fact-vector KNN table. Existing rows are copied lazily in bounded
+    # batches by MemoryEngine so opening a large legacy database stays inexpensive.
+    if "vec_facts" not in tables:
+        meta = get_meta(conn)
+        dim = int(meta.get("vector_size", "384") or 384)
+        conn.execute(
+            f"""
+            CREATE VIRTUAL TABLE vec_facts USING vec0(
+                fact_id INTEGER PRIMARY KEY,
+                embedding float[{dim}] distance_metric=cosine,
+                chunk_id INTEGER
+            )
+            """
+        )
 
 
 @contextmanager

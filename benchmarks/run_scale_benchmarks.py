@@ -1,0 +1,103 @@
+"""Measure ingest/retrieve latency and RSS across 10k, 100k and 1m-token inputs.
+
+This is an opt-in workload benchmark, not a unit test. The million-token case is
+intentionally expensive and should be run on the target deployment hardware.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import tempfile
+import time
+from pathlib import Path
+
+import psutil
+
+from memory_engine import close, get_default_engine, ingest, initialize, retrieve, stats
+
+
+SENTENCE = (
+    "Project Atlas uses SQLite for local memory storage. "
+    "Sara has a dog called Milo. Milo likes tennis balls. "
+    "The observatory lens rotates every twelve seconds. "
+)
+
+
+def make_input(token_count: int, tokenizer) -> tuple[str, int]:
+    sentence_tokens = len(tokenizer.encode_batch([SENTENCE])[0].ids)
+    repeats = max(1, (token_count + sentence_tokens - 1) // sentence_tokens)
+    text = SENTENCE * repeats
+    actual_tokens = len(tokenizer.encode_batch([text])[0].ids)
+    return text, actual_tokens
+
+
+def run_case(token_count: int, effort: str, root: Path, tokenizer) -> dict:
+    process = psutil.Process()
+    text, actual_tokens = make_input(token_count, tokenizer)
+    path = root / f"{effort}_{token_count}.db"
+
+    started = time.perf_counter()
+    data_file = ingest(text, data_file=path, effort=effort)
+    ingest_ms = (time.perf_counter() - started) * 1000.0
+
+    started = time.perf_counter()
+    result = retrieve(data_file, "Which database does Project Atlas use?", top_k=5)
+    retrieve_ms = (time.perf_counter() - started) * 1000.0
+
+    info = stats(data_file)
+    return {
+        "input_tokens_requested": token_count,
+        "input_tokens_actual": actual_tokens,
+        "effort": effort,
+        "ingest_ms": round(ingest_ms, 2),
+        "retrieve_ms": round(retrieve_ms, 2),
+        "retrieve_within_1s": retrieve_ms < 1000.0,
+        "source_count": info.get("sources"),
+        "chunk_count": info.get("chunks"),
+        "fact_count": info.get("facts"),
+        "pending_chunks": info.get("pending_chunks"),
+        "database_bytes": data_file.stat().st_size,
+        "process_rss_after_ms": round(process.memory_info().rss / (1024 * 1024), 2),
+        "reported_rss_mb": info.get("process_rss_mb"),
+        "result_count": len(result.get("results", [])),
+        "top_result": result["results"][0]["fact"] if result.get("results") else None,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--tokens",
+        type=int,
+        nargs="+",
+        default=[10_000, 100_000, 1_000_000],
+        help="Approximate input token counts to benchmark",
+    )
+    parser.add_argument(
+        "--efforts",
+        nargs="+",
+        choices=("medium", "high"),
+        default=["medium", "high"],
+    )
+    parser.add_argument("--skip-warm-llm", action="store_true")
+    args = parser.parse_args()
+
+    initialize(load_llm=not args.skip_warm_llm)
+    report = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="memory-scale-") as tmp:
+            root = Path(tmp)
+            tokenizer = get_default_engine()._get_embedder()._tokenizer
+            for effort in args.efforts:
+                for token_count in args.tokens:
+                    report.append(run_case(token_count, effort, root, tokenizer))
+                    print(json.dumps(report[-1], ensure_ascii=False))
+        print(json.dumps({"scale_benchmark": report}, ensure_ascii=False, indent=2))
+    finally:
+        close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -19,11 +19,9 @@ from sqlite_vec import serialize_float32
 
 from .config import (
     CANDIDATE_POOL_PER_SIGNAL,
-    DEEP_MODE_CANDIDATES,
     DEFAULT_RELEVANCE_THRESHOLD,
     EMBEDDING_MODELS,
     MAX_RETURNED_RESULTS,
-    MIN_VECTOR_SIMILARITY_NO_LEXICAL,
     RRF_K,
     RuntimeConfig,
 )
@@ -133,65 +131,57 @@ _LOCAL_CONCEPT_SYNONYMS: dict[str, tuple[str, ...]] = {
 
 
 class _VectorIndex:
-    """In-memory L2-normalized float32 vector matrix cache for sub-millisecond retrieval."""
+    """Disk-backed sqlite-vec search adapter; avoids a corpus-sized RAM copy."""
 
-    def __init__(self, dim: int) -> None:
+    def __init__(self, conn: sqlite3.Connection, dim: int) -> None:
+        self.conn = conn
         self.dim = dim
-        self.chunk_ids = np.zeros((0,), dtype=np.int64)
-        self.chunk_matrix = np.zeros((0, dim), dtype=np.float32)
-        self.fact_ids = np.zeros((0,), dtype=np.int64)
-        self.fact_chunk_ids = np.zeros((0,), dtype=np.int64)
-        self.fact_matrix = np.zeros((0, dim), dtype=np.float32)
         self.fact_vec_by_stmt: dict[str, np.ndarray] = {}
 
-    def search_chunks(
-        self,
-        q_vecs: np.ndarray,
-        top_k: int,
-    ) -> tuple[dict[int, float], dict[int, int]]:
-        n = len(self.chunk_ids)
-        if n == 0 or len(q_vecs) == 0:
-            return {}, {}
-        sims = q_vecs @ self.chunk_matrix.T
-        if sims.shape[0] == 1:
-            best_sims = sims[0]
-            best_cues = np.zeros((n,), dtype=np.int64)
-        else:
-            best_cues = np.argmax(sims, axis=0)
-            best_sims = sims[best_cues, np.arange(n)]
-
-        k = min(n, max(1, top_k))
-        if n > k:
-            top_idx = np.argpartition(best_sims, -k)[-k:]
-            top_idx = top_idx[np.argsort(-best_sims[top_idx])]
-        else:
-            top_idx = np.argsort(-best_sims)
-
+    def search_chunks(self, q_vecs: np.ndarray, top_k: int) -> tuple[dict[int, float], dict[int, int]]:
         sim_map: dict[int, float] = {}
         cue_map: dict[int, int] = {}
-        for i in top_idx:
-            cid = int(self.chunk_ids[i])
-            sim_map[cid] = float(best_sims[i])
-            cue_map[cid] = int(best_cues[i])
+        if len(q_vecs) == 0:
+            return sim_map, cue_map
+        k = max(1, int(top_k))
+        for cue_idx, q_vec in enumerate(q_vecs):
+            rows = self.conn.execute(
+                """
+                SELECT chunk_id, distance
+                FROM vec_chunks
+                WHERE embedding MATCH ? AND k = ?
+                ORDER BY distance
+                """,
+                (serialize_float32(np.asarray(q_vec, dtype=np.float32).tolist()), k),
+            ).fetchall()
+            for row in rows:
+                chunk_id = int(row["chunk_id"])
+                similarity = 1.0 - float(row["distance"])
+                if chunk_id not in sim_map or similarity > sim_map[chunk_id]:
+                    sim_map[chunk_id] = similarity
+                    cue_map[chunk_id] = cue_idx
         return sim_map, cue_map
 
     def search_facts(self, q_vecs: np.ndarray, top_k: int) -> dict[int, float]:
-        m = len(self.fact_ids)
-        if m == 0 or len(q_vecs) == 0:
-            return {}
-        sims = q_vecs @ self.fact_matrix.T
-        best_sims = sims[0] if sims.shape[0] == 1 else np.max(sims, axis=0)
-        k = min(m, max(1, top_k * 2))
-        if m > k:
-            top_idx = np.argpartition(best_sims, -k)[-k:]
-        else:
-            top_idx = np.arange(m)
         chunk_best: dict[int, float] = {}
-        for i in top_idx:
-            cid = int(self.fact_chunk_ids[i])
-            val = float(best_sims[i])
-            if cid not in chunk_best or val > chunk_best[cid]:
-                chunk_best[cid] = val
+        if len(q_vecs) == 0:
+            return chunk_best
+        k = max(1, int(top_k) * 2)
+        for q_vec in q_vecs:
+            rows = self.conn.execute(
+                """
+                SELECT chunk_id, distance
+                FROM vec_facts
+                WHERE embedding MATCH ? AND k = ?
+                ORDER BY distance
+                """,
+                (serialize_float32(np.asarray(q_vec, dtype=np.float32).tolist()), k),
+            ).fetchall()
+            for row in rows:
+                chunk_id = int(row["chunk_id"])
+                similarity = 1.0 - float(row["distance"])
+                if chunk_id not in chunk_best or similarity > chunk_best[chunk_id]:
+                    chunk_best[chunk_id] = similarity
         return chunk_best
 
 
@@ -216,6 +206,7 @@ class MemoryEngine:
         self._lock = threading.RLock()
         self._embedders: dict[str, TextEmbedder] = {}
         self._llm: LocalLLM | None = None
+        self._llm_lock = threading.Lock()
         self._conns: dict[str, sqlite3.Connection] = {}
         self._vec_indexes: dict[str, _VectorIndex] = {}
         self._db_versions: dict[str, int] = {}
@@ -233,6 +224,33 @@ class MemoryEngine:
         for k in stale_keys:
             self._retrieve_cache.pop(k, None)
 
+    def _backfill_vec_facts(self, conn: sqlite3.Connection, limit: int = 2000) -> int:
+        """Copy one bounded batch of legacy fact vectors into the disk-backed vec0 index."""
+        rows = conn.execute(
+            """
+            SELECT fv.fact_id, f.chunk_id, fv.embedding
+            FROM fact_vectors fv
+            JOIN facts f ON f.id = fv.fact_id
+            LEFT JOIN vec_facts vf ON vf.fact_id = fv.fact_id
+            WHERE vf.fact_id IS NULL
+              AND COALESCE(f.status, 'active') = 'active'
+            ORDER BY fv.fact_id
+            LIMIT ?
+            """,
+            (max(1, int(limit)),),
+        ).fetchall()
+        if not rows:
+            return 0
+        with transaction(conn):
+            conn.executemany(
+                "INSERT OR IGNORE INTO vec_facts(fact_id, embedding, chunk_id) VALUES (?, ?, ?)",
+                [
+                    (int(row["fact_id"]), row["embedding"], int(row["chunk_id"]))
+                    for row in rows
+                ],
+            )
+        return len(rows)
+
     def _get_vec_index(
         self,
         conn: sqlite3.Connection,
@@ -240,74 +258,15 @@ class MemoryEngine:
         embedder: TextEmbedder,
     ) -> _VectorIndex:
         idx = self._vec_indexes.get(resolved_db)
-        chunk_cnt = int(conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
-        if idx is not None and len(idx.chunk_ids) == chunk_cnt:
+        if idx is not None:
             return idx
 
-        # Backfill missing precomputed fact_vectors on small/existing user DBs once
-        missing_facts = conn.execute(
-            """
-            SELECT f.id, f.statement
-            FROM facts f
-            LEFT JOIN fact_vectors fv ON fv.fact_id = f.id
-            WHERE fv.fact_id IS NULL AND COALESCE(f.status, 'active') = 'active'
-            LIMIT 500
-            """
-        ).fetchall()
-        if missing_facts and len(missing_facts) < 500:
-            total_missing = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM facts f LEFT JOIN fact_vectors fv ON fv.fact_id = f.id WHERE fv.fact_id IS NULL AND COALESCE(f.status, 'active') = 'active'"
-                ).fetchone()[0]
-            )
-            if total_missing < 500:
-                stmts = [str(r["statement"]) for r in missing_facts]
-                vecs = embedder.encode_documents(stmts, batch_size=32)
-                with transaction(conn):
-                    conn.executemany(
-                        "INSERT OR IGNORE INTO fact_vectors(fact_id, embedding) VALUES (?, ?)",
-                        [(int(r["id"]), vecs[i].astype(np.float32).tobytes()) for i, r in enumerate(missing_facts)],
-                    )
+        # Migrate a small first batch inline so existing memory files remain useful
+        # immediately. Queue the rest for background indexing instead of loading the
+        # entire legacy fact-vector corpus into RAM or delaying the first retrieval.
+        self._backfill_vec_facts(conn, limit=2000)
 
-        dim = embedder.vector_size
-        v_idx = _VectorIndex(dim)
-        c_rows = conn.execute(
-            "SELECT chunk_id, embedding FROM vec_chunks ORDER BY chunk_id ASC"
-        ).fetchall()
-        if c_rows:
-            cids = np.fromiter((int(r["chunk_id"]) for r in c_rows), dtype=np.int64, count=len(c_rows))
-            cblob = b"".join(r["embedding"] for r in c_rows)
-            cmat = np.frombuffer(cblob, dtype=np.float32).reshape(len(c_rows), dim).copy()
-            norms = np.linalg.norm(cmat, axis=1, keepdims=True)
-            norms = np.where(norms > 1e-12, norms, 1.0)
-            cmat /= norms
-            v_idx.chunk_ids = cids
-            v_idx.chunk_matrix = np.ascontiguousarray(cmat, dtype=np.float32)
-
-        f_rows = conn.execute(
-            """
-            SELECT fv.fact_id, f.chunk_id, f.statement, fv.embedding
-            FROM fact_vectors fv
-            JOIN facts f ON f.id = fv.fact_id
-            WHERE COALESCE(f.status, 'active') = 'active'
-            ORDER BY fv.fact_id ASC
-            """
-        ).fetchall()
-        if f_rows:
-            fids = np.fromiter((int(r["fact_id"]) for r in f_rows), dtype=np.int64, count=len(f_rows))
-            fcids = np.fromiter((int(r["chunk_id"]) for r in f_rows), dtype=np.int64, count=len(f_rows))
-            fblob = b"".join(r["embedding"] for r in f_rows)
-            fmat = np.frombuffer(fblob, dtype=np.float32).reshape(len(f_rows), dim).copy()
-            fnorms = np.linalg.norm(fmat, axis=1, keepdims=True)
-            fnorms = np.where(fnorms > 1e-12, fnorms, 1.0)
-            fmat /= fnorms
-            fmat_norm = np.ascontiguousarray(fmat, dtype=np.float32)
-            v_idx.fact_ids = fids
-            v_idx.fact_chunk_ids = fcids
-            v_idx.fact_matrix = fmat_norm
-            for i, r in enumerate(f_rows):
-                v_idx.fact_vec_by_stmt[str(r["statement"])] = fmat_norm[i]
-
+        v_idx = _VectorIndex(conn, embedder.vector_size)
         self._vec_indexes[resolved_db] = v_idx
         return v_idx
 
@@ -323,13 +282,14 @@ class MemoryEngine:
         return self._embedders[name]
 
     def _get_llm(self) -> LocalLLM:
-        if self._llm is None:
-            self._llm = LocalLLM(
-                cpu_threads=self.config.cpu_threads,
-                cache_dir=self.config.models_cache_dir,
-                offline=self.config.offline,
-            )
-        return self._llm
+        with self._llm_lock:
+            if self._llm is None:
+                self._llm = LocalLLM(
+                    cpu_threads=self.config.cpu_threads,
+                    cache_dir=self.config.models_cache_dir,
+                    offline=self.config.offline,
+                )
+            return self._llm
 
     def _get_conn(self, db_path: str | Path, create: bool = True) -> sqlite3.Connection:
         resolved = str(Path(db_path).expanduser().resolve())
@@ -699,6 +659,10 @@ class MemoryEngine:
                                     "INSERT OR REPLACE INTO fact_vectors(fact_id, embedding) VALUES (?, ?)",
                                     (new_fid, all_vecs[fs_start + f_idx].astype(np.float32).tobytes()),
                                 )
+                                conn.execute(
+                                    "INSERT OR REPLACE INTO vec_facts(fact_id, embedding, chunk_id) VALUES (?, ?, ?)",
+                                    (new_fid, serialize_float32(all_vecs[fs_start + f_idx].astype(np.float32).tolist()), cid),
+                                )
                                 new_fact_ids.append((new_fid, str(f_obj["statement"])))
                                 facts_added += 1
                                 added_fact_texts.append(f_obj["statement"])
@@ -858,13 +822,30 @@ class MemoryEngine:
             return _error_response(str(exc), db_path, t0)
 
     def enrich(self, db_path: str, limit: int | None = None) -> str:
-        """Process any pending chunks (enriched = 0) with the local LLM."""
+        """Backfill legacy vector rows and enrich any pending chunks with the local LLM."""
         t0 = time.perf_counter()
         if not db_path:
             return _error_response("db_path is required", db_path, t0)
         try:
+            resolved_db = str(Path(db_path).expanduser().resolve())
             with self._lock:
                 conn = self._get_conn(db_path, create=False)
+
+            # Legacy-file migration is page/batch based and uses the SQLite vec0
+            # table directly. This background path never creates a corpus-sized
+            # in-memory matrix.
+            fact_vectors_indexed = 0
+            while not self._closed:
+                with self._lock:
+                    batch_count = self._backfill_vec_facts(conn, limit=5000)
+                fact_vectors_indexed += batch_count
+                if batch_count < 5000:
+                    break
+            if fact_vectors_indexed:
+                with self._lock:
+                    self._bump_db_version(resolved_db)
+
+            with self._lock:
                 sql = "SELECT id FROM chunks WHERE enriched = 0 ORDER BY id ASC"
                 params: tuple[Any, ...] = ()
                 if limit is not None and limit > 0:
@@ -873,8 +854,7 @@ class MemoryEngine:
                 rows = conn.execute(sql, params).fetchall()
                 chunk_ids = [int(r["id"]) for r in rows]
 
-            # Run LLM extraction without holding self._lock so fast retrieval stays <30ms
-            resolved_db = str(Path(db_path).expanduser().resolve())
+            # Run LLM extraction without holding self._lock so other DB work can continue.
             res = self._enrich_chunk_ids(conn, chunk_ids, db_path=resolved_db)
 
             with self._lock:
@@ -887,6 +867,7 @@ class MemoryEngine:
                     "db_path": str(db_path),
                     "chunks_processed": res["chunks_processed"],
                     "chunks_remaining": int(remaining),
+                    "fact_vectors_indexed": fact_vectors_indexed,
                     "facts_added": res["facts_added"],
                     "entities_added": res["entities_added"],
                     "links_added": res["links_added"],
@@ -1013,6 +994,13 @@ class MemoryEngine:
                             "INSERT OR REPLACE INTO fact_vectors(fact_id, embedding) VALUES (?, ?)",
                             [
                                 (fid, f_vecs[i].astype(np.float32).tobytes())
+                                for i, fid in enumerate(added_llm_fids)
+                            ],
+                        )
+                        conn.executemany(
+                            "INSERT OR REPLACE INTO vec_facts(fact_id, embedding, chunk_id) VALUES (?, ?, ?)",
+                            [
+                                (fid, serialize_float32(f_vecs[i].astype(np.float32).tolist()), cid)
                                 for i, fid in enumerate(added_llm_fids)
                             ],
                         )
@@ -1466,14 +1454,11 @@ class MemoryEngine:
         text: str,
         db_path: str | None,
         top_k: int | None = None,
-        mode: str = "fast",
     ) -> str:
-        """Retrieve relevant facts/chunks via sub-100ms in-memory vector + FTS5 + 2-hop link walk."""
+        """Retrieve relevant facts/chunks using hybrid lexical, vector, entity and graph search."""
         t0 = time.perf_counter()
         if not db_path:
             return _error_response("db_path is required", db_path, t0)
-        if mode not in ("fast", "deep"):
-            return _error_response(f"Invalid mode: {mode}. Must be 'fast' or 'deep'.", db_path, t0)
         if top_k is not None and top_k <= 0:
             return _error_response("top_k must be a positive integer", db_path, t0)
 
@@ -1491,8 +1476,8 @@ class MemoryEngine:
                     return _json_dumps({
                         "status": "ok",
                         "db_path": str(db_path),
-                        "mode": mode,
                         "results": [],
+                        "llm_reranked": False,
                         "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     })
 
@@ -1508,8 +1493,8 @@ class MemoryEngine:
                     return _json_dumps({
                         "status": "ok",
                         "db_path": str(db_path),
-                        "mode": mode,
                         "results": [],
+                        "llm_reranked": False,
                         "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     })
 
@@ -1522,7 +1507,6 @@ class MemoryEngine:
                 )
                 cache_key = (
                     cache_sig,
-                    mode,
                     int(top_k) if top_k is not None else None,
                     raw_query.strip(),
                 )
@@ -1532,8 +1516,8 @@ class MemoryEngine:
                     return _json_dumps({
                         "status": "ok",
                         "db_path": str(db_path),
-                        "mode": mode,
                         "results": [dict(r) for r in cached],
+                        "llm_reranked": self._llm is not None,
                         "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     })
 
@@ -1545,11 +1529,34 @@ class MemoryEngine:
                     backend=backend,
                     raw_query=raw_query,
                     q_norm=q_norm,
-                    deep_mode=(mode == "deep"),
                     expanded_terms=local_syns,
                 )
 
-                results = self._finalize_fast(candidates, top_k=top_k)
+                # Rare fallback: for short multiword queries with no initial hits,
+                # ask the local LLM for a few related terms, then rerun the same
+                # lexical/trigram/vector/entity/graph candidate pipeline.
+                query_word_count = len(raw_query.split())
+                if not candidates and 1 < query_word_count <= 6:
+                    try:
+                        llm_terms = self._get_llm().expand_query(raw_query)
+                    except Exception:
+                        llm_terms = []
+                    if llm_terms:
+                        candidates = self._run_five_signal_retrieval(
+                            conn=conn,
+                            resolved_db=resolved_db,
+                            embedder=embedder,
+                            backend=backend,
+                            raw_query=raw_query,
+                            q_norm=q_norm,
+                            expanded_terms=list(dict.fromkeys(local_syns + llm_terms)),
+                        )
+
+            # LLM inference runs outside the engine-wide database lock so ingestion
+            # and other database work can continue while the shortlist is reranked.
+            candidates, llm_reranked = self._rerank_candidates(raw_query, candidates)
+            results = self._finalize_results(candidates, top_k=top_k)
+            with self._lock:
                 self._retrieve_cache[cache_key] = [dict(r) for r in results]
                 if len(self._retrieve_cache) > 256:
                     self._retrieve_cache.popitem(last=False)
@@ -1557,8 +1564,8 @@ class MemoryEngine:
             return _json_dumps({
                 "status": "ok",
                 "db_path": str(db_path),
-                "mode": mode,
                 "results": results,
+                "llm_reranked": llm_reranked,
                 "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             })
         except Exception as exc:
@@ -1572,7 +1579,6 @@ class MemoryEngine:
         backend: str,
         raw_query: str,
         q_norm: str,
-        deep_mode: bool = False,
         expanded_terms: list[str] | None = None,
     ) -> list[dict[str, Any]]:
         ranks: dict[str, dict[int, int]] = {
@@ -1993,11 +1999,8 @@ class MemoryEngine:
             for t in q_tok_list
         ) or 1.0
 
-        min_vec_gate = (
-            (0.46 if deep_mode else MIN_VECTOR_SIMILARITY_NO_LEXICAL)
-            if backend == "bge-small-en-v1.5"
-            else (0.44 if deep_mode else 0.50)
-        )
+        # Unified high-recall retrieval uses the more permissive semantic gate.
+        min_vec_gate = 0.46 if backend == "bge-small-en-v1.5" else 0.44
         median_vec = float(np.median(list(vec_sims.values()))) if len(vec_sims) >= 3 else 0.0
         is_conversational = len(q_chunks) > 1 or q_word_count >= 12
 
@@ -2143,7 +2146,7 @@ class MemoryEngine:
                     scored.append((fb_cid, round(max(0.41, 0.48 - 0.01 * idx_fb), 4), ["vector"]))
 
         scored.sort(key=lambda x: x[1], reverse=True)
-        top_scored = scored[:80]
+        top_scored = scored[: CANDIDATE_POOL_PER_SIGNAL * 5]
         if not top_scored:
             return []
 
@@ -2397,7 +2400,55 @@ class MemoryEngine:
             reasons.append("Earlier memory (updated by newer record)")
         return "; ".join(reasons) if reasons else "Matched memory signals"
 
-    def _finalize_fast(self, candidates: list[dict[str, Any]], top_k: int | None) -> list[dict[str, Any]]:
+    def _rerank_candidates(
+        self,
+        query: str,
+        candidates: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Rerank only the strongest candidates with the local LLM when available."""
+        if not candidates:
+            return candidates, False
+        try:
+            llm = self._get_llm()
+            evaluation = llm.evaluate_candidates(
+                query,
+                [{"id": int(c["id"]), "fact": str(c["fact"])} for c in candidates[:5]],
+            )
+        except Exception:
+            return candidates, False
+
+        llm_scores: dict[int, tuple[float, str]] = {}
+        for item in evaluation.get("ranked", []) if isinstance(evaluation, dict) else []:
+            try:
+                llm_scores[int(item["id"])] = (
+                    max(0.0, min(1.0, float(item.get("relevance", 0.0)))),
+                    str(item.get("why", "")).strip(),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+        if not llm_scores:
+            return candidates, False
+
+        ranked: list[tuple[int, dict[str, Any]]] = []
+        for original_rank, item in enumerate(candidates):
+            updated = dict(item)
+            match = llm_scores.get(int(item["id"]))
+            if match:
+                llm_score, llm_why = match
+                updated["_combined_relevance"] = 0.72 * float(item["relevance"]) + 0.28 * llm_score
+                if llm_why:
+                    updated["why"] = f"{item['why']}; LLM: {llm_why}"
+            else:
+                updated["_combined_relevance"] = float(item["relevance"])
+            ranked.append((original_rank, updated))
+        ranked.sort(key=lambda pair: (float(pair[1]["_combined_relevance"]), -pair[0]), reverse=True)
+        output = []
+        for _, item in ranked:
+            item["relevance"] = float(item.pop("_combined_relevance"))
+            output.append(item)
+        return output, True
+
+    def _finalize_results(self, candidates: list[dict[str, Any]], top_k: int | None) -> list[dict[str, Any]]:
         if top_k is not None:
             selected = candidates[: int(top_k)]
         else:
@@ -2425,15 +2476,11 @@ class MemoryEngine:
         text: str,
         db_path: str | None = None,
         top_k: int | None = None,
-        mode: str = "fast",
         enrich: bool = True,
-        async_enrich: bool = False,
+        async_enrich: bool = True,
     ) -> str:
-        """Retrieve matching memories FIRST, then ingest the new text so it never matches itself."""
+        """Retrieve matching memories first, then ingest the supplied text."""
         t0 = time.perf_counter()
-        if mode not in ("fast", "deep"):
-            return _error_response(f"Invalid mode: {mode}. Must be 'fast' or 'deep'.", db_path, t0)
-
         try:
             if not db_path:
                 new_db = f"memory_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.db"
@@ -2445,22 +2492,22 @@ class MemoryEngine:
                 return _json_dumps({
                     "status": "ok",
                     "db_path": new_db,
-                    "mode": mode,
                     "results": [],
+                    "llm_reranked": False,
                     "ingest": ing_data,
                     "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 })
 
             db_file = Path(db_path)
             if db_file.exists():
-                ret_data = json.loads(
-                    self.retrieve(text=text, db_path=db_path, top_k=top_k, mode=mode)
-                )
+                ret_data = json.loads(self.retrieve(text=text, db_path=db_path, top_k=top_k))
                 if ret_data.get("status") != "ok":
                     return _json_dumps(ret_data)
                 results = ret_data["results"]
+                llm_reranked = bool(ret_data.get("llm_reranked", False))
             else:
                 results = []
+                llm_reranked = False
 
             ing_data = json.loads(
                 self.ingest(text=text, db_path=db_path, enrich=enrich, async_enrich=async_enrich)
@@ -2471,8 +2518,8 @@ class MemoryEngine:
             return _json_dumps({
                 "status": "ok",
                 "db_path": str(db_path),
-                "mode": mode,
                 "results": results,
+                "llm_reranked": llm_reranked,
                 "ingest": ing_data,
                 "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             })
