@@ -24,7 +24,10 @@ def _top_k(value: str) -> int | None:
 
 def _finish_high_enrichment(data_file: Path) -> None:
     """Finish queued High-effort enrichment before a one-shot CLI process exits."""
-    payload = json.loads(get_default_engine().enrich(str(data_file)))
+    engine = get_default_engine()
+    if not engine.wait_for_ingest_jobs(str(data_file), timeout=3600.0):
+        raise RuntimeError("High-ingest indexing did not finish; the job remains durable in the data file")
+    payload = json.loads(engine.enrich(str(data_file)))
     if payload.get("status") != "ok" or payload.get("chunks_remaining", 0) > 0:
         remaining = payload.get("chunks_remaining", "unknown")
         print(
