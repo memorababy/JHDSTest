@@ -61,6 +61,10 @@ def test_high_ingest_extracts_facts_and_returns_only_the_data_file(
     assert isinstance(data_file, Path)
     assert data_file.is_file()
 
+    # High is acknowledged after a durable queue write; wait explicitly when a
+    # test needs to inspect the fully extracted facts/entities/links.
+    assert engine.wait_for_ingest_jobs(str(data_file), timeout=60.0)
+
     conn = engine._get_conn(data_file, create=False)
     facts = [
         row[0].lower()
