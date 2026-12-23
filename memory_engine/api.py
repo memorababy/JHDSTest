@@ -89,10 +89,11 @@ def ingest(
 ) -> Path:
     """Ingest text and return only the SQLite data-file path.
 
-    Medium stores the exact source, chunks, lexical indexes and chunk embeddings.
-    High additionally extracts deterministic atomic facts/entities/links now and
-    schedules local-LLM enrichment in the background. Pass an existing data_file
-    to append to that memory; omit it to create a new standalone database.
+    Medium stores and indexes the text synchronously. High durably queues the
+    original text and returns before chunking, extraction, embeddings, graph
+    linking and LLM enrichment; those unchanged quality stages run in background.
+    Pass an existing data_file to append to that memory; omit it to create a new
+    standalone database. High-ingested text becomes searchable as indexing finishes.
     """
     level = _normalize_effort(effort)
     if not isinstance(text, str):
