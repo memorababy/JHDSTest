@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { filterInspectorItems, formatMs, formatScore, formatSignals, formatTimestamp } from './formatters';
-import type { InspectData } from '../types';
+import { filterInspectorItems, formatMs, formatScore, formatSignals, formatTimestamp } from '../../src/utils/formatters.ts';
+import type { InspectData } from '../../src/types.ts';
 
 test('formatMs formats millisecond values cleanly', () => {
   assert.equal(formatMs(24.356), '24.4 ms');
