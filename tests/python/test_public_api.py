@@ -50,6 +50,38 @@ def test_medium_ingest_creates_or_appends_file_without_enrichment(engine: Memory
     assert conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == 2
 
 
+def test_high_ingest_fast_ack_is_durable_and_under_300ms(
+    engine: MemoryEngine, tmp_path: Path
+) -> None:
+    import time
+
+    # Isolate the acknowledgement path from background CPU contention. The
+    # separate High test verifies the worker completes full fact/entity/link indexing.
+    engine._schedule_ingest_jobs = lambda _db_path: None  # type: ignore[method-assign]
+    text = (
+        "Sara has a dog called Milo. Milo likes tennis balls. "
+        "Sara lives in Amsterdam. "
+    ) * 1500
+
+    started = time.perf_counter()
+    data_file = ingest(
+        text,
+        data_file=tmp_path / "fast-high.db",
+        effort="high",
+    )
+    elapsed_ms = (time.perf_counter() - started) * 1000.0
+
+    assert data_file.is_file()
+    assert elapsed_ms < 300.0
+    conn = engine._get_conn(data_file, create=False)
+    queued = conn.execute(
+        "SELECT raw_text, effort FROM ingest_jobs"
+    ).fetchone()
+    assert queued is not None
+    assert queued["raw_text"] == text
+    assert queued["effort"] == "high"
+
+
 def test_high_ingest_extracts_facts_and_returns_only_the_data_file(
     engine: MemoryEngine, tmp_path: Path
 ) -> None:
