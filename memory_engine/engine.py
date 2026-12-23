@@ -220,6 +220,11 @@ class MemoryEngine:
         self._bg_queued_dbs: set[str] = set()
         self._bg_lock = threading.Lock()
         self._bg_thread: threading.Thread | None = None
+        self._index_queue: queue.Queue[str | None] = queue.Queue()
+        self._index_queue_lock = threading.Lock()
+        self._index_queued_dbs: set[str] = set()
+        self._index_thread: threading.Thread | None = None
+        self._index_worker_engine: MemoryEngine | None = None
         self._closed = False
 
     def _bump_db_version(self, resolved_db: str) -> None:
@@ -375,7 +380,149 @@ class MemoryEngine:
             except Exception:
                 pass
 
+    def _get_index_worker_engine(self) -> MemoryEngine:
+        """Create an isolated SQLite worker while sharing the process-wide models."""
+        with self._index_queue_lock:
+            if self._index_worker_engine is None:
+                worker = MemoryEngine(self.config)
+                # Reuse the already loaded embedding/LLM objects: the worker gets
+                # its own lock and SQLite connections, not a second model copy.
+                worker._embedders = self._embedders
+                worker._get_embedder = self._get_embedder  # type: ignore[method-assign]
+                worker._get_llm = self._get_llm  # type: ignore[method-assign]
+                # High-quality deterministic indexing happens on the worker;
+                # optional LLM enrichment remains on the owning engine's queue.
+                worker.enqueue_enrich = self.enqueue_enrich  # type: ignore[method-assign]
+                self._index_worker_engine = worker
+            return self._index_worker_engine
+
+    def _schedule_ingest_jobs(self, db_path: str) -> None:
+        """Schedule durable High-ingest jobs without doing document work inline."""
+        resolved = str(Path(db_path).expanduser().resolve())
+        with self._index_queue_lock:
+            if self._closed or resolved in self._index_queued_dbs:
+                return
+            self._index_queued_dbs.add(resolved)
+            if self._index_thread is None or not self._index_thread.is_alive():
+                self._index_thread = threading.Thread(
+                    target=self._ingest_worker_loop,
+                    name="memory-ingest-worker",
+                    daemon=True,
+                )
+                self._index_thread.start()
+            self._index_queue.put(resolved)
+
+    def _has_pending_ingest_jobs(self, db_path: str) -> bool:
+        try:
+            with self._lock:
+                conn = self._get_conn(db_path, create=False)
+                row = conn.execute(
+                    "SELECT 1 FROM ingest_jobs WHERE attempts < 3 LIMIT 1"
+                ).fetchone()
+                return row is not None
+        except Exception:
+            return False
+
+    def resume_ingest_jobs(self, db_path: str) -> None:
+        """Resume persisted jobs when a memory file is opened by a new process."""
+        if self._has_pending_ingest_jobs(db_path):
+            self._schedule_ingest_jobs(db_path)
+
+    def wait_for_ingest_jobs(self, db_path: str, timeout: float = 300.0) -> bool:
+        """Wait for durable indexing jobs; intended for CLI shutdown and benchmarks."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            self.resume_ingest_jobs(db_path)
+            with self._lock:
+                conn = self._get_conn(db_path, create=False)
+                pending = int(conn.execute(
+                    "SELECT COUNT(*) FROM ingest_jobs WHERE attempts < 3"
+                ).fetchone()[0])
+                failed = int(conn.execute(
+                    "SELECT COUNT(*) FROM ingest_jobs WHERE attempts >= 3"
+                ).fetchone()[0])
+            if pending == 0:
+                return failed == 0
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+
+    def _ingest_worker_loop(self) -> None:
+        while True:
+            try:
+                db_path = self._index_queue.get(timeout=0.5)
+            except queue.Empty:
+                if self._closed:
+                    return
+                continue
+            if db_path is None:
+                return
+            try:
+                self._process_ingest_jobs(db_path)
+            except Exception:
+                # The durable row remains available for a later resume/retry.
+                pass
+            finally:
+                with self._index_queue_lock:
+                    self._index_queued_dbs.discard(db_path)
+                # Close the tiny race where a new job is committed just as this
+                # worker finishes draining the file's queue.
+                if self._has_pending_ingest_jobs(db_path) and not self._closed:
+                    self._schedule_ingest_jobs(db_path)
+
+    def _process_ingest_jobs(self, db_path: str) -> None:
+        worker = self._get_index_worker_engine()
+        with worker._lock:
+            conn = worker._get_conn(db_path, create=False)
+
+        while True:
+            with worker._lock:
+                job = conn.execute(
+                    """
+                    SELECT id, raw_text, effort
+                    FROM ingest_jobs
+                    WHERE attempts < 3
+                    ORDER BY id ASC
+                    LIMIT 1
+                    """
+                ).fetchone()
+            if job is None:
+                break
+
+            job_id = int(job["id"])
+            try:
+                result = json.loads(worker.ingest(
+                    text=str(job["raw_text"]),
+                    db_path=db_path,
+                    enrich=str(job["effort"]).lower() == "high",
+                    async_enrich=str(job["effort"]).lower() == "high",
+                ))
+                if result.get("status") != "ok":
+                    raise RuntimeError(str(result.get("error", "background ingest failed")))
+                with worker._lock:
+                    with transaction(conn):
+                        conn.execute("DELETE FROM ingest_jobs WHERE id = ?", (job_id,))
+            except Exception as exc:
+                with worker._lock:
+                    with transaction(conn):
+                        conn.execute(
+                            """
+                            UPDATE ingest_jobs
+                            SET attempts = attempts + 1, last_error = ?
+                            WHERE id = ?
+                            """,
+                            (str(exc)[:1000], job_id),
+                        )
+
     def close(self) -> None:
+        # Let the current durable indexing job finish before closing the owner's
+        # connections. A timeout is safe: the SQLite queue row survives a restart.
+        with self._index_queue_lock:
+            index_thread = self._index_thread
+            if index_thread is not None and index_thread.is_alive():
+                self._index_queue.put(None)
+        if index_thread is not None and index_thread.is_alive():
+            index_thread.join(timeout=15.0)
         self._closed = True
         with self._bg_lock:
             thread = self._bg_thread
@@ -398,6 +545,19 @@ class MemoryEngine:
                     pass
             self._conns.clear()
             self._llm = None
+
+        # The indexing worker owns separate connections. Close them only after
+        # its thread has stopped; otherwise leave the durable job for restart.
+        index_worker = self._index_worker_engine
+        if index_worker is not None and (index_thread is None or not index_thread.is_alive()):
+            with index_worker._lock:
+                for worker_conn in index_worker._conns.values():
+                    try:
+                        checkpoint_db(worker_conn)
+                        worker_conn.close()
+                    except Exception:
+                        pass
+                index_worker._conns.clear()
 
     def checkpoint(self, db_path: str) -> str:
         t0 = time.perf_counter()
@@ -535,6 +695,82 @@ class MemoryEngine:
                     "facts": facts,
                     "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 })
+        except Exception as exc:
+            return _error_response(str(exc), db_path, t0)
+
+    def ingest_fast(
+        self,
+        text: str,
+        db_path: str | None = None,
+        effort: str = "high",
+    ) -> str:
+        """Durably queue High ingestion and return before extraction/embedding/indexing."""
+        t0 = time.perf_counter()
+        try:
+            raw_text = "" if text is None else str(text)
+            if not db_path:
+                db_path = f"memory_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.db"
+            level = str(effort).strip().lower()
+            if level not in {"medium", "high"}:
+                raise ValueError("effort must be either 'medium' or 'high'")
+
+            with self._lock:
+                conn = self._get_conn(db_path, create=True)
+                c_hash = content_hash(raw_text)
+                existing = conn.execute(
+                    "SELECT id, seen_count FROM sources WHERE content_hash = ?",
+                    (c_hash,),
+                ).fetchone()
+                if existing is not None:
+                    with transaction(conn):
+                        conn.execute(
+                            "UPDATE sources SET seen_count = seen_count + 1 WHERE id = ?",
+                            (existing["id"],),
+                        )
+                    return _json_dumps({
+                        "status": "ok",
+                        "db_path": str(db_path),
+                        "source_id": int(existing["id"]),
+                        "deduplicated": True,
+                        "chunks_added": 0,
+                        "facts_added": 0,
+                        "pending_ingest_jobs": 0,
+                        "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    })
+
+                queued = conn.execute(
+                    "SELECT id FROM ingest_jobs WHERE content_hash = ?",
+                    (c_hash,),
+                ).fetchone()
+                with transaction(conn):
+                    if queued is None:
+                        conn.execute(
+                            """
+                            INSERT INTO ingest_jobs(content_hash, raw_text, effort, created_at)
+                            VALUES (?, ?, ?, ?)
+                            """,
+                            (c_hash, raw_text, level, utc_now_iso()),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE ingest_jobs SET attempts = 0, last_error = '' WHERE id = ?",
+                            (queued["id"],),
+                        )
+                pending = int(conn.execute(
+                    "SELECT COUNT(*) FROM ingest_jobs WHERE attempts < 3"
+                ).fetchone()[0])
+
+            self._schedule_ingest_jobs(str(db_path))
+            return _json_dumps({
+                "status": "ok",
+                "db_path": str(db_path),
+                "source_id": None,
+                "deduplicated": queued is not None,
+                "chunks_added": 0,
+                "facts_added": 0,
+                "pending_ingest_jobs": pending,
+                "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            })
         except Exception as exc:
             return _error_response(str(exc), db_path, t0)
 
