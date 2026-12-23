@@ -99,15 +99,25 @@ def ingest(
         raise TypeError("text must be a string")
     path = _resolve_data_file(data_file)
     high = level == "high"
-    payload = _load_ok(
-        get_default_engine().ingest(
-            text=text,
-            db_path=str(path),
-            enrich=high,
-            async_enrich=high,
-        ),
-        "ingest",
-    )
+    engine = get_default_engine()
+    if high:
+        # Only hashing + one durable SQLite queue insert is on the API path.
+        # Chunking, extraction, embeddings, graph linking and LLM enrichment keep
+        # running through the existing pipeline on the background worker.
+        payload = _load_ok(
+            engine.ingest_fast(text=text, db_path=str(path), effort="high"),
+            "ingest",
+        )
+    else:
+        payload = _load_ok(
+            engine.ingest(
+                text=text,
+                db_path=str(path),
+                enrich=False,
+                async_enrich=False,
+            ),
+            "ingest",
+        )
     if payload.get("db_path") is None or not path.exists():
         raise RuntimeError("ingest did not create the requested data file")
     return path
@@ -136,8 +146,10 @@ def retrieve(
         raise FileNotFoundError(f"memory data file does not exist: {path}")
 
     started = time.perf_counter()
+    engine = get_default_engine()
+    engine.resume_ingest_jobs(str(path))
     payload = _load_ok(
-        get_default_engine().retrieve(
+        engine.retrieve(
             text=text,
             db_path=str(path),
             top_k=int(top_k) if top_k is not None else None,
@@ -173,22 +185,50 @@ def remember(
 
     path = _resolve_data_file(data_file)
     high = level == "high"
-    payload = _load_ok(
-        get_default_engine().remember(
-            text=text,
-            db_path=str(path),
-            top_k=int(top_k) if top_k is not None else None,
-            enrich=high,
-            async_enrich=high,
-        ),
-        "remember",
-    )
+    engine = get_default_engine()
+    if high:
+        # Wrapped preserves retrieve-before-ingest semantics. Wait only for
+        # earlier queued writes so their old memories are searchable; the new
+        # High-ingest payload itself is queued and returned immediately.
+        results = []
+        llm_reranked = False
+        if path.is_file():
+            engine.resume_ingest_jobs(str(path))
+            if not engine.wait_for_ingest_jobs(str(path), timeout=300.0):
+                raise RuntimeError("previous High-ingest jobs did not finish successfully")
+            prior = _load_ok(
+                engine.retrieve(
+                    text=text,
+                    db_path=str(path),
+                    top_k=int(top_k) if top_k is not None else None,
+                ),
+                "remember/retrieve",
+            )
+            results = prior.get("results", [])
+            llm_reranked = bool(prior.get("llm_reranked", False))
+        payload = _load_ok(
+            engine.ingest_fast(text=text, db_path=str(path), effort="high"),
+            "remember/ingest",
+        )
+    else:
+        payload = _load_ok(
+            engine.remember(
+                text=text,
+                db_path=str(path),
+                top_k=int(top_k) if top_k is not None else None,
+                enrich=False,
+                async_enrich=False,
+            ),
+            "remember",
+        )
+        results = payload.get("results", [])
+        llm_reranked = bool(payload.get("llm_reranked", False))
     return {
         "status": "ok",
         "data_file": str(path),
         "effort": level,
-        "results": payload.get("results", []),
-        "llm_reranked": bool(payload.get("llm_reranked", False)),
+        "results": results,
+        "llm_reranked": llm_reranked,
         "took_ms": round(float(payload.get("took_ms", 0.0)), 2),
     }
 
@@ -200,7 +240,9 @@ def stats(data_file: str | Path) -> dict:
     path = Path(data_file).expanduser().resolve()
     if not path.is_file():
         raise FileNotFoundError(f"memory data file does not exist: {path}")
-    payload = _load_ok(get_default_engine().stats(str(path)), "stats")
+    engine = get_default_engine()
+    engine.resume_ingest_jobs(str(path))
+    payload = _load_ok(engine.stats(str(path)), "stats")
     payload["data_file"] = str(path)
     payload["process_rss_mb"] = round(psutil.Process().memory_info().rss / (1024 * 1024), 2)
     return payload
