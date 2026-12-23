@@ -125,9 +125,9 @@ def main() -> int:
 
     initialize(load_llm=not args.skip_warm_llm)
     if args.disable_background_llm:
-        # High effort's API returns after deterministic extraction/indexing and
-        # queues optional local-LLM enrichment. Suppress that queue only during
-        # this throughput benchmark; real LLM enrichment is covered by tests.
+        # High API acknowledgement only persists the raw-text job. The worker
+        # still performs deterministic extraction/indexing; suppress only the
+        # optional LLM follow-up during this throughput benchmark.
         engine = get_default_engine()
         engine.enqueue_enrich = lambda _db_path: None  # type: ignore[method-assign]
         engine._schedule_llm_followup = lambda _task: None  # type: ignore[method-assign]
