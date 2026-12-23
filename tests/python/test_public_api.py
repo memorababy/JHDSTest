@@ -259,6 +259,7 @@ def test_legacy_fact_vectors_are_backfilled_into_vec0(
         data_file=tmp_path / "legacy.db",
         effort="high",
     )
+    assert engine.wait_for_ingest_jobs(str(data_file), timeout=60.0)
     conn = engine._get_conn(data_file, create=False)
     legacy_count = int(conn.execute("SELECT COUNT(*) FROM fact_vectors").fetchone()[0])
     assert legacy_count > 0
