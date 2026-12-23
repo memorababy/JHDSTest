@@ -43,9 +43,9 @@ close()
 | Effort | Synchronous work | Background work |
 |---|---|---|
 | medium | Preserve source, chunk it, build word/trigram indexes and chunk embeddings | None |
-| high | Everything in Medium plus deterministic atomic facts, entities, links and fact embeddings | Local LLM extraction/enrichment is queued when the model is available |
+| high | Hash the input and durably append one SQLite ingest-queue row | The unchanged full pipeline: chunking, lexical indexes, embeddings, deterministic facts/entities/links, then optional local-LLM enrichment |
 
-High effort returns a usable data file after the initial indexes and deterministic structure are committed. The additional LLM enrichment runs in the background in a long-lived library process. It may still be pending immediately after ingest() returns. Use stats(data_file) to check pending_chunks. Medium leaves chunks marked as not LLM-enriched, but does not queue background work; a later High ingest into that same file schedules enrichment for all pending chunks. The one-shot CLI waits for a High-effort enrichment pass before exiting.
+High effort returns the data-file path as soon as the original text is durably queued. The text becomes searchable as the background indexer completes; check stats(data_file)["pending_ingest_jobs"] to see queued indexing work and pending_chunks for later LLM enrichment. The queue lives inside the SQLite file, so unfinished work can resume after a process restart. A long-lived library process is recommended. The one-shot CLI explicitly waits for indexing before it exits.
 
 Omit data_file to create a new database. Pass an existing .db path to append to it. Exact duplicate source text increments its seen count instead of creating another source record.
 
@@ -132,8 +132,8 @@ The API warms models separately from per-operation timing when initialize() is c
 
 The requested latency goals are treated as targets to measure, not guarantees:
 
-- Medium ingest: as fast as possible; work still scales with text length because text must be normalized, chunked, embedded and indexed.
-- High ingest: deterministic fact/entity extraction and indexing are synchronous; local LLM enrichment is queued in the background. Its completion time depends on CPU, model availability and text length.
+- Medium ingest: synchronous indexing; latency scales with text length.
+- High ingest: the API return path only hashes and durably queues the original text. The full deterministic extraction, entity/graph linking and embedding pipeline runs asynchronously without dropping stages. The under-300-ms API-return goal is measured separately from background indexing completion; hardware and SQLite storage still affect it.
 - Retrieve: the target is under 1,000 ms on measured workloads. The current exact vector scan cannot guarantee that for arbitrary database sizes, particularly millions of chunks.
 - Wrapped: includes both retrieve and ingest, so its time is their combined work.
 
@@ -149,8 +149,9 @@ PYTHONPATH=. python -m pytest -v tests/python/
 PYTHONPATH=. python benchmarks/run_benchmarks.py
 
 # Full input-size benchmark: 10k, 100k and 1m tokenizer tokens, both efforts
-# Disable only background LLM work to measure the synchronous data-file return path.
+# Disable optional LLM enrichment; benchmark measures the durable API return path,
+# then separately waits for full indexing before checking retrieval quality.
 PYTHONPATH=. python benchmarks/run_scale_benchmarks.py --tokens 10000 100000 1000000 --efforts medium high --skip-warm-llm --disable-background-llm
 ~~~
 
-The API tests cover Medium/High ingest, required file + query retrieval, top-k limits, wrapped retrieve-before-ingest behavior, LLM reranking and RSS reporting. The retrieval benchmark measures Recall@10, p50/p95/p99 latency and RSS on 10k/100k-item corpora. CI runs the scale benchmark at 10k, 100k and 1m exact tokenizer tokens in both effort modes, and measures ingest, retrieve and wrapped latency. It disables optional background LLM jobs during this one timing pass so it measures the synchronous return path; separate unit tests cover actual LLM extraction and reranking. Run it on the hardware and model configuration you intend to deploy; latency and RAM numbers are not portable across CPUs.
+The API tests cover Medium/High ingest, required file + query retrieval, top-k limits, wrapped retrieve-before-ingest behavior, LLM reranking and RSS reporting. The retrieval benchmark measures Recall@10, p50/p95/p99 latency and RSS on 10k/100k-item corpora. CI runs the scale benchmark at 10k, 100k and 1m exact tokenizer tokens in both effort modes. For High, it records the API return latency separately, waits for the durable queue to drain, and then checks retrieval results so speed cannot be achieved by skipping indexing. Optional LLM enrichment is disabled only for that throughput pass; separate tests cover the enrichment and reranking paths. Run it on the hardware and model configuration you intend to deploy; latency and RAM numbers are not portable across CPUs.
