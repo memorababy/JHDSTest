@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "1.1.0"
 
 # Pinned model configurations verified against Hugging Face model cards.
 EMBEDDING_MODELS = {
@@ -54,8 +54,6 @@ RRF_K = 40
 CANDIDATE_POOL_PER_SIGNAL = 40
 MAX_RETURNED_RESULTS = 50
 DEFAULT_RELEVANCE_THRESHOLD = 0.24
-MIN_VECTOR_SIMILARITY_NO_LEXICAL = 0.53
-DEEP_MODE_CANDIDATES = 12
 
 # Chunking constants
 SHORT_CHUNK_WORDS = 55

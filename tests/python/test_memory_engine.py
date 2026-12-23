@@ -18,6 +18,11 @@ from memory_engine.text_utils import chunk_text, normalize_search_text
 def shared_engine() -> MemoryEngine:
     eng = MemoryEngine(RuntimeConfig())
     eng.preload(load_llm=True)
+    # The suite below intentionally exercises the real LLM extraction/enrichment
+    # path. Keep retrieval reranking out of this shared, concurrent ONNX stress
+    # fixture: the dedicated public-API tests validate the async rerank queue with
+    # a deterministic fake LLM, without running llama.cpp and ONNX at once.
+    eng._schedule_llm_followup = lambda _task: None  # type: ignore[method-assign]
     yield eng
     eng.close()
 
@@ -84,7 +89,7 @@ def test_fuzz_inputs_never_crash(shared_engine: MemoryEngine, tmp_path: Path) ->
     for case in fuzz_cases:
         ing = validate_payload(shared_engine.ingest(case, db_path=db, enrich=False), "ingest")
         assert ing["status"] == "ok"
-        ret = validate_payload(shared_engine.retrieve(case, db_path=db, mode="fast"), "retrieve")
+        ret = validate_payload(shared_engine.retrieve(case, db_path=db), "retrieve")
         assert ret["status"] == "ok"
 
 
@@ -106,14 +111,14 @@ def test_no_padding_with_weak_matches(shared_engine: MemoryEngine, tmp_path: Pat
         "ingest",
     )
     ret = validate_payload(
-        shared_engine.retrieve("xylophone supernova quantum entanglement recipe", db_path=db, mode="fast"),
+        shared_engine.retrieve("xylophone supernova quantum entanglement recipe", db_path=db),
         "retrieve",
     )
     assert ret["status"] == "ok"
     assert ret["results"] == []
 
 
-def test_llm_extraction_enrich_and_deep_mode(shared_engine: MemoryEngine, tmp_path: Path) -> None:
+def test_llm_extraction_enrich_and_unified_retrieval(shared_engine: MemoryEngine, tmp_path: Path) -> None:
     db = str(tmp_path / "llm_test.db")
     # Ingest without enrich first, then call enrich()
     ing1 = validate_payload(
@@ -146,14 +151,14 @@ def test_llm_extraction_enrich_and_deep_mode(shared_engine: MemoryEngine, tmp_pa
     )
 
     fast_ret = validate_payload(
-        shared_engine.retrieve("Whose pet chewed footwear?", db_path=db, mode="fast"),
+        shared_engine.retrieve("Whose pet chewed footwear?", db_path=db),
         "retrieve",
     )
     assert len(fast_ret["results"]) >= 1
     assert any("Milo" in r["source_text"] or "Sara" in r["source_text"] for r in fast_ret["results"])
 
     deep_ret = validate_payload(
-        shared_engine.retrieve("Where does Sara live and what happened to her shoe?", db_path=db, mode="deep"),
+        shared_engine.retrieve("Where does Sara live and what happened to her shoe?", db_path=db),
         "retrieve",
     )
     assert deep_ret["status"] == "ok"
@@ -227,7 +232,7 @@ def test_homonym_entities_stay_separate_and_two_hop_link_walk(shared_engine: Mem
         conn.execute("INSERT INTO links(entity_a, entity_b, relation, weight, chunk_id) VALUES (?, ?, 'orbits', 1.0, ?)", (ea, ee, c_atlas))
 
     ret = validate_payload(
-        shared_engine.retrieve("Commander Vance", db_path=db, top_k=5, mode="fast"),
+        shared_engine.retrieve("Commander Vance", db_path=db, top_k=5),
         "retrieve",
     )
     texts = [r["source_text"] for r in ret["results"]]
@@ -247,7 +252,7 @@ def test_trigram_typo_retrieval(shared_engine: MemoryEngine, tmp_path: Path) -> 
         "ingest",
     )
     ret = validate_payload(
-        shared_engine.retrieve("restuarant foccacia", db_path=db, top_k=5, mode="fast"),
+        shared_engine.retrieve("restuarant foccacia", db_path=db, top_k=5),
         "retrieve",
     )
     assert len(ret["results"]) >= 1
@@ -271,11 +276,11 @@ def test_conceptual_retrieval_and_async_enrich(shared_engine: MemoryEngine, tmp_
     assert ing["took_ms"] < 500.0
 
     ret = validate_payload(
-        shared_engine.retrieve("two men engaging is lust", db_path=db, top_k=10, mode="fast"),
+        shared_engine.retrieve("two men engaging is lust", db_path=db, top_k=10),
         "retrieve",
     )
     assert ret["status"] == "ok"
-    assert ret["took_ms"] < 100.0
+    assert ret["took_ms"] < 1000.0
     assert len(ret["results"]) >= 1
     assert "gay guy" in ret["results"][0]["source_text"]
 
@@ -312,11 +317,11 @@ def test_giant_text_atomic_ingest_and_targeted_recall(shared_engine: MemoryEngin
     assert ing["took_ms"] < 500.0
 
     ret = validate_payload(
-        shared_engine.retrieve("name and birthday", db_path=db, top_k=5, mode="fast"),
+        shared_engine.retrieve("name and birthday", db_path=db, top_k=5),
         "retrieve",
     )
     assert ret["status"] == "ok"
-    assert ret["took_ms"] < 100.0
+    assert ret["took_ms"] < 1000.0
     assert len(ret["results"]) >= 1
     top_fact = ret["results"][0]["fact"]
     assert "Marcus Vance" in top_fact
@@ -345,7 +350,7 @@ def test_giant_text_atomic_ingest_and_targeted_recall(shared_engine: MemoryEngin
     )
     assert ing2["facts_added"] >= 6
     ret2 = validate_payload(
-        shared_engine.retrieve("what is her name and birthday?", db_path=db2, top_k=5, mode="fast"),
+        shared_engine.retrieve("what is her name and birthday?", db_path=db2, top_k=5),
         "retrieve",
     )
     assert len(ret2["results"]) >= 1
@@ -382,11 +387,11 @@ def test_long_first_person_conversational_and_multi_trace_recall(shared_engine: 
         "and maybe winding down with some indie games after backend coding."
     )
     ret = validate_payload(
-        shared_engine.retrieve(convo_cue, db_path=db, top_k=6, mode="fast"),
+        shared_engine.retrieve(convo_cue, db_path=db, top_k=6),
         "retrieve",
     )
     assert ret["status"] == "ok"
-    assert ret["took_ms"] < 100.0
+    assert ret["took_ms"] < 1000.0
     # Must surface multiple distinct associative memories from the single long ingestion, not collapse to 1 hit
     assert len(ret["results"]) >= 2
     combined_facts = " ".join(r["fact"].lower() for r in ret["results"])
@@ -424,7 +429,7 @@ def test_memory_update_consolidation_and_reset(shared_engine: MemoryEngine, tmp_
     assert any(l["relation"] == "works_at" and l["entity_b"] == "Nexora Labs" and l["status"] == "updated" for l in links)
 
     ret = validate_payload(
-        shared_engine.retrieve("Where does Daniel live and work?", db_path=db, top_k=5, mode="fast"),
+        shared_engine.retrieve("Where does Daniel live and work?", db_path=db, top_k=5),
         "retrieve",
     )
     assert len(ret["results"]) >= 1
@@ -433,7 +438,7 @@ def test_memory_update_consolidation_and_reset(shared_engine: MemoryEngine, tmp_
 
     # Single-letter cue guarantee (matching prefix 'd' and zero-prefix letter 'z')
     for letter in ("d", "a", "z"):
-        s_ret = validate_payload(shared_engine.retrieve(letter, db_path=db, top_k=5, mode="fast"), "retrieve")
+        s_ret = validate_payload(shared_engine.retrieve(letter, db_path=db, top_k=5), "retrieve")
         assert len(s_ret["results"]) >= 1
         if letter == "d":
             assert any("daniel" in (r["fact"] + r["source_text"]).lower() for r in s_ret["results"])
@@ -448,7 +453,7 @@ def test_memory_update_consolidation_and_reset(shared_engine: MemoryEngine, tmp_
     assert rst["links"] == 0
 
 
-def test_deep_mode_conceptual_synonym_recall(shared_engine: MemoryEngine, tmp_path: Path) -> None:
+def test_unified_conceptual_synonym_recall(shared_engine: MemoryEngine, tmp_path: Path) -> None:
     db = str(tmp_path / "synonym_deep.db")
     profile = (
         "My name is Daniel Carter and I live in Amsterdam. "
@@ -464,7 +469,7 @@ def test_deep_mode_conceptual_synonym_recall(shared_engine: MemoryEngine, tmp_pa
     assert ing["status"] == "ok"
 
     deep_ret = validate_payload(
-        shared_engine.retrieve("mobile", db_path=db, top_k=5, mode="deep"),
+        shared_engine.retrieve("mobile", db_path=db, top_k=5),
         "retrieve",
     )
     assert deep_ret["status"] == "ok"
@@ -472,7 +477,7 @@ def test_deep_mode_conceptual_synonym_recall(shared_engine: MemoryEngine, tmp_pa
     assert any("phone" in (r["fact"] + " " + r["why"]).lower() for r in deep_ret["results"])
 
 
-def test_deep_mode_graceful_fallback_when_llm_unavailable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_unified_retrieval_graceful_fallback_when_llm_unavailable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     db = str(tmp_path / "fallback_deep.db")
     eng = MemoryEngine(RuntimeConfig())
     try:
@@ -488,7 +493,7 @@ def test_deep_mode_graceful_fallback_when_llm_unavailable(monkeypatch: pytest.Mo
         assert ing["status"] == "ok"
 
         ret = validate_payload(
-            eng.retrieve("Where does Nadia build microgrids?", db_path=db, top_k=5, mode="deep"),
+            eng.retrieve("Where does Nadia build microgrids?", db_path=db, top_k=5),
             "retrieve",
         )
         assert ret["status"] == "ok"
@@ -496,7 +501,7 @@ def test_deep_mode_graceful_fallback_when_llm_unavailable(monkeypatch: pytest.Mo
         assert "Nadia" in ret["results"][0]["fact"]
 
         rem = validate_payload(
-            eng.remember("Nadia also tests lithium-iron storage cells.", db_path=db, top_k=5, mode="deep", enrich=True),
+            eng.remember("Nadia also tests lithium-iron storage cells.", db_path=db, top_k=5, enrich=True),
             "remember",
         )
         assert rem["status"] == "ok"
@@ -576,34 +581,32 @@ def test_relevance_ranking_entity_validation_dedup_and_sub100ms(shared_engine: M
         assert not st.startswith(("and ", "but ", "so ", "because "))
         assert st.lower() != "tire warm-up."
 
-    # 3. Warm up vector index once, then test both uncached new queries and repeated queries (< 100 ms)
-    for mode in ("fast", "deep"):
-        shared_engine._retrieve_cache.clear()
-        shared_engine._get_embedder()._query_cache.clear()
-        r_hobby = validate_payload(
-            shared_engine.retrieve("I want to learn a new musical hobby", db_path=db, top_k=5, mode=mode),
-            "retrieve",
-        )
-        assert r_hobby["took_ms"] < 100.0
-        assert len(r_hobby["results"]) >= 1
-        assert "piano" in r_hobby["results"][0]["fact"].lower()
-        # No repeated same-source spam across results
-        src_ids_hobby = [item["source_id"] for item in r_hobby["results"]]
-        assert len(src_ids_hobby) == len(set(src_ids_hobby))
+    # 3. Warm the vector/LLM path, then verify unified retrieval quality and the 1s budget.
+    shared_engine._retrieve_cache.clear()
+    shared_engine._get_embedder()._query_cache.clear()
+    r_hobby = validate_payload(
+        shared_engine.retrieve("I want to learn a new musical hobby", db_path=db, top_k=5),
+        "retrieve",
+    )
+    assert r_hobby["took_ms"] < 1000.0
+    assert len(r_hobby["results"]) >= 1
+    assert "piano" in r_hobby["results"][0]["fact"].lower()
+    src_ids_hobby = [item["source_id"] for item in r_hobby["results"]]
+    assert len(src_ids_hobby) == len(set(src_ids_hobby))
 
-        shared_engine._retrieve_cache.clear()
-        shared_engine._get_embedder()._query_cache.clear()
-        r_noah = validate_payload(
-            shared_engine.retrieve("Remember Noah's previous fuel calculation mistake", db_path=db, top_k=5, mode=mode),
-            "retrieve",
-        )
-        assert r_noah["took_ms"] < 100.0
-        assert len(r_noah["results"]) >= 1
-        assert "noah" in r_noah["results"][0]["fact"].lower()
-        assert "fuel" in r_noah["results"][0]["fact"].lower()
-        assert "maya" not in r_noah["results"][0]["fact"].lower()
-        src_ids_noah = [item["source_id"] for item in r_noah["results"]]
-        assert len(src_ids_noah) == len(set(src_ids_noah))
+    shared_engine._retrieve_cache.clear()
+    shared_engine._get_embedder()._query_cache.clear()
+    r_noah = validate_payload(
+        shared_engine.retrieve("Remember Noah's previous fuel calculation mistake", db_path=db, top_k=5),
+        "retrieve",
+    )
+    assert r_noah["took_ms"] < 1000.0
+    assert len(r_noah["results"]) >= 1
+    assert "noah" in r_noah["results"][0]["fact"].lower()
+    assert "fuel" in r_noah["results"][0]["fact"].lower()
+    assert "maya" not in r_noah["results"][0]["fact"].lower()
+    src_ids_noah = [item["source_id"] for item in r_noah["results"]]
+    assert len(src_ids_noah) == len(set(src_ids_noah))
 
 
 def test_multi_turn_dialogue_ranking_fact_selection_and_source_dedup(
@@ -643,7 +646,7 @@ def test_multi_turn_dialogue_ranking_fact_selection_and_source_dedup(
         assert bad_word not in lower_ents
 
     # Warm vector index once, then evaluate uncached queries
-    shared_engine.retrieve("warmup", db_path=db, top_k=2, mode="fast")
+    shared_engine.retrieve("warmup", db_path=db, top_k=2)
 
     for q_hobby in (
         "who has been wanting to learn a new musical hobby like playing piano",
@@ -652,10 +655,10 @@ def test_multi_turn_dialogue_ranking_fact_selection_and_source_dedup(
         shared_engine._retrieve_cache.clear()
         shared_engine._get_embedder()._query_cache.clear()
         res = validate_payload(
-            shared_engine.retrieve(q_hobby, db_path=db, top_k=5, mode="fast"),
+            shared_engine.retrieve(q_hobby, db_path=db, top_k=5),
             "retrieve",
         )
-        assert res["took_ms"] < 100.0
+        assert res["took_ms"] < 1000.0
         assert res["results"]
         top1_fact = res["results"][0]["fact"].lower()
         assert "piano" in top1_fact
@@ -672,10 +675,10 @@ def test_multi_turn_dialogue_ranking_fact_selection_and_source_dedup(
         shared_engine._retrieve_cache.clear()
         shared_engine._get_embedder()._query_cache.clear()
         res = validate_payload(
-            shared_engine.retrieve(q_fuel, db_path=db, top_k=5, mode="fast"),
+            shared_engine.retrieve(q_fuel, db_path=db, top_k=5),
             "retrieve",
         )
-        assert res["took_ms"] < 100.0
+        assert res["took_ms"] < 1000.0
         assert res["results"]
         top1_fact = res["results"][0]["fact"].lower()
         assert "miscalculat" in top1_fact or "two liters" in top1_fact

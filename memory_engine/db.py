@@ -95,6 +95,21 @@ def _ensure_schema(
         )
         conn.execute(
             """
+            CREATE TABLE ingest_jobs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content_hash TEXT NOT NULL UNIQUE,
+                raw_text TEXT NOT NULL,
+                effort TEXT NOT NULL DEFAULT 'high',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX idx_ingest_jobs_attempts ON ingest_jobs(attempts, id)")
+
+        conn.execute(
+            """
             CREATE TABLE chunks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 source_id INTEGER NOT NULL REFERENCES sources(id),
@@ -212,6 +227,15 @@ def _ensure_schema(
             )
             """
         )
+        conn.execute(
+            f"""
+            CREATE VIRTUAL TABLE vec_facts USING vec0(
+                fact_id INTEGER PRIMARY KEY,
+                embedding float[{int(dim)}] distance_metric=cosine,
+                chunk_id INTEGER
+            )
+            """
+        )
 
         meta_rows = [
             ("schema_version", SCHEMA_VERSION),
@@ -250,11 +274,41 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
             )
             """
         )
+    stmts.append(
+        """
+        CREATE TABLE IF NOT EXISTS ingest_jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            content_hash TEXT NOT NULL UNIQUE,
+            raw_text TEXT NOT NULL,
+            effort TEXT NOT NULL DEFAULT 'high',
+            attempts INTEGER NOT NULL DEFAULT 0,
+            last_error TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    stmts.append("CREATE INDEX IF NOT EXISTS idx_ingest_jobs_attempts ON ingest_jobs(attempts, id)")
+
     stmts.append("CREATE INDEX IF NOT EXISTS idx_facts_status ON facts(chunk_id, status)")
     if stmts:
         with transaction(conn):
             for s in stmts:
                 conn.execute(s)
+
+    # Disk-backed fact-vector KNN table. Existing rows are copied lazily in bounded
+    # batches by MemoryEngine so opening a large legacy database stays inexpensive.
+    if "vec_facts" not in tables:
+        meta = get_meta(conn)
+        dim = int(meta.get("vector_size", "384") or 384)
+        conn.execute(
+            f"""
+            CREATE VIRTUAL TABLE vec_facts USING vec0(
+                fact_id INTEGER PRIMARY KEY,
+                embedding float[{dim}] distance_metric=cosine,
+                chunk_id INTEGER
+            )
+            """
+        )
 
 
 @contextmanager
@@ -285,6 +339,12 @@ def get_db_stats(conn: sqlite3.Connection) -> dict[str, int | str]:
     sources_count = conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0]
     chunks_count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     pending_count = conn.execute("SELECT COUNT(*) FROM chunks WHERE enriched = 0").fetchone()[0]
+    pending_ingest_count = conn.execute(
+        "SELECT COUNT(*) FROM ingest_jobs WHERE attempts < 3"
+    ).fetchone()[0]
+    failed_ingest_count = conn.execute(
+        "SELECT COUNT(*) FROM ingest_jobs WHERE attempts >= 3"
+    ).fetchone()[0]
     entities_count = conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
     links_count = conn.execute("SELECT COUNT(*) FROM links").fetchone()[0]
     facts_count = conn.execute("SELECT COUNT(*) FROM facts").fetchone()[0]
@@ -295,6 +355,8 @@ def get_db_stats(conn: sqlite3.Connection) -> dict[str, int | str]:
         "sources": int(sources_count),
         "chunks": int(chunks_count),
         "pending_chunks": int(pending_count),
+        "pending_ingest_jobs": int(pending_ingest_count),
+        "failed_ingest_jobs": int(failed_ingest_count),
         "entities": int(entities_count),
         "links": int(links_count),
         "facts": int(facts_count),

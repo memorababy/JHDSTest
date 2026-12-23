@@ -73,7 +73,7 @@ EXTRACTION_JSON_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-DEEP_MODE_JSON_SCHEMA: dict[str, Any] = {
+RERANK_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "ranked": {
@@ -368,7 +368,7 @@ class LocalLLM:
             return synonyms
 
     def evaluate_candidates(self, query: str, candidates: list[dict[str, Any]]) -> dict[str, Any]:
-        """Deep mode: rank candidate IDs and optionally suggest inferred possibilities."""
+        """Rerank retrieved candidate IDs using the supplied query and evidence."""
         if not candidates:
             return {"ranked": [], "possibilities": []}
 
@@ -396,7 +396,7 @@ class LocalLLM:
                 ],
                 temperature=0.0,
                 max_tokens=180,
-                response_format={"type": "json_object", "schema": DEEP_MODE_JSON_SCHEMA},
+                response_format={"type": "json_object", "schema": RERANK_JSON_SCHEMA},
             )
         raw = resp["choices"][0]["message"]["content"]
         try:

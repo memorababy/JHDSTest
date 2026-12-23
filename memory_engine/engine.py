@@ -19,11 +19,9 @@ from sqlite_vec import serialize_float32
 
 from .config import (
     CANDIDATE_POOL_PER_SIGNAL,
-    DEEP_MODE_CANDIDATES,
     DEFAULT_RELEVANCE_THRESHOLD,
     EMBEDDING_MODELS,
     MAX_RETURNED_RESULTS,
-    MIN_VECTOR_SIMILARITY_NO_LEXICAL,
     RRF_K,
     RuntimeConfig,
 )
@@ -133,65 +131,57 @@ _LOCAL_CONCEPT_SYNONYMS: dict[str, tuple[str, ...]] = {
 
 
 class _VectorIndex:
-    """In-memory L2-normalized float32 vector matrix cache for sub-millisecond retrieval."""
+    """Disk-backed sqlite-vec search adapter; avoids a corpus-sized RAM copy."""
 
-    def __init__(self, dim: int) -> None:
+    def __init__(self, conn: sqlite3.Connection, dim: int) -> None:
+        self.conn = conn
         self.dim = dim
-        self.chunk_ids = np.zeros((0,), dtype=np.int64)
-        self.chunk_matrix = np.zeros((0, dim), dtype=np.float32)
-        self.fact_ids = np.zeros((0,), dtype=np.int64)
-        self.fact_chunk_ids = np.zeros((0,), dtype=np.int64)
-        self.fact_matrix = np.zeros((0, dim), dtype=np.float32)
         self.fact_vec_by_stmt: dict[str, np.ndarray] = {}
 
-    def search_chunks(
-        self,
-        q_vecs: np.ndarray,
-        top_k: int,
-    ) -> tuple[dict[int, float], dict[int, int]]:
-        n = len(self.chunk_ids)
-        if n == 0 or len(q_vecs) == 0:
-            return {}, {}
-        sims = q_vecs @ self.chunk_matrix.T
-        if sims.shape[0] == 1:
-            best_sims = sims[0]
-            best_cues = np.zeros((n,), dtype=np.int64)
-        else:
-            best_cues = np.argmax(sims, axis=0)
-            best_sims = sims[best_cues, np.arange(n)]
-
-        k = min(n, max(1, top_k))
-        if n > k:
-            top_idx = np.argpartition(best_sims, -k)[-k:]
-            top_idx = top_idx[np.argsort(-best_sims[top_idx])]
-        else:
-            top_idx = np.argsort(-best_sims)
-
+    def search_chunks(self, q_vecs: np.ndarray, top_k: int) -> tuple[dict[int, float], dict[int, int]]:
         sim_map: dict[int, float] = {}
         cue_map: dict[int, int] = {}
-        for i in top_idx:
-            cid = int(self.chunk_ids[i])
-            sim_map[cid] = float(best_sims[i])
-            cue_map[cid] = int(best_cues[i])
+        if len(q_vecs) == 0:
+            return sim_map, cue_map
+        k = max(1, int(top_k))
+        for cue_idx, q_vec in enumerate(q_vecs):
+            rows = self.conn.execute(
+                """
+                SELECT chunk_id, distance
+                FROM vec_chunks
+                WHERE embedding MATCH ? AND k = ?
+                ORDER BY distance
+                """,
+                (serialize_float32(np.asarray(q_vec, dtype=np.float32).tolist()), k),
+            ).fetchall()
+            for row in rows:
+                chunk_id = int(row["chunk_id"])
+                similarity = 1.0 - float(row["distance"])
+                if chunk_id not in sim_map or similarity > sim_map[chunk_id]:
+                    sim_map[chunk_id] = similarity
+                    cue_map[chunk_id] = cue_idx
         return sim_map, cue_map
 
     def search_facts(self, q_vecs: np.ndarray, top_k: int) -> dict[int, float]:
-        m = len(self.fact_ids)
-        if m == 0 or len(q_vecs) == 0:
-            return {}
-        sims = q_vecs @ self.fact_matrix.T
-        best_sims = sims[0] if sims.shape[0] == 1 else np.max(sims, axis=0)
-        k = min(m, max(1, top_k * 2))
-        if m > k:
-            top_idx = np.argpartition(best_sims, -k)[-k:]
-        else:
-            top_idx = np.arange(m)
         chunk_best: dict[int, float] = {}
-        for i in top_idx:
-            cid = int(self.fact_chunk_ids[i])
-            val = float(best_sims[i])
-            if cid not in chunk_best or val > chunk_best[cid]:
-                chunk_best[cid] = val
+        if len(q_vecs) == 0:
+            return chunk_best
+        k = max(1, int(top_k) * 2)
+        for q_vec in q_vecs:
+            rows = self.conn.execute(
+                """
+                SELECT chunk_id, distance
+                FROM vec_facts
+                WHERE embedding MATCH ? AND k = ?
+                ORDER BY distance
+                """,
+                (serialize_float32(np.asarray(q_vec, dtype=np.float32).tolist()), k),
+            ).fetchall()
+            for row in rows:
+                chunk_id = int(row["chunk_id"])
+                similarity = 1.0 - float(row["distance"])
+                if chunk_id not in chunk_best or similarity > chunk_best[chunk_id]:
+                    chunk_best[chunk_id] = similarity
         return chunk_best
 
 
@@ -216,22 +206,64 @@ class MemoryEngine:
         self._lock = threading.RLock()
         self._embedders: dict[str, TextEmbedder] = {}
         self._llm: LocalLLM | None = None
+        self._llm_lock = threading.Lock()
         self._conns: dict[str, sqlite3.Connection] = {}
         self._vec_indexes: dict[str, _VectorIndex] = {}
         self._db_versions: dict[str, int] = {}
         self._retrieve_cache: OrderedDict[tuple[Any, ...], list[dict[str, Any]]] = OrderedDict()
+        self._retrieve_llm_cache: set[tuple[Any, ...]] = set()
+        self._llm_followup_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._llm_followup_thread: threading.Thread | None = None
+        self._llm_followup_lock = threading.Lock()
+        self._llm_followup_inflight: set[tuple[Any, ...]] = set()
         self._bg_queue: queue.Queue[str | None] = queue.Queue()
         self._bg_queued_dbs: set[str] = set()
         self._bg_lock = threading.Lock()
         self._bg_thread: threading.Thread | None = None
+        self._index_queue: queue.Queue[str | None] = queue.Queue()
+        self._index_queue_lock = threading.Lock()
+        self._index_queued_dbs: set[str] = set()
+        self._index_thread: threading.Thread | None = None
+        self._index_worker_engine: MemoryEngine | None = None
         self._closed = False
 
     def _bump_db_version(self, resolved_db: str) -> None:
         self._db_versions[resolved_db] = self._db_versions.get(resolved_db, 0) + 1
         self._vec_indexes.pop(resolved_db, None)
-        stale_keys = [k for k in self._retrieve_cache if k[0] == resolved_db]
+        stale_keys = [
+            k for k in self._retrieve_cache
+            if isinstance(k[0], tuple) and k[0] and k[0][0] == resolved_db
+        ]
         for k in stale_keys:
             self._retrieve_cache.pop(k, None)
+            self._retrieve_llm_cache.discard(k)
+
+    def _backfill_vec_facts(self, conn: sqlite3.Connection, limit: int = 2000) -> int:
+        """Copy one bounded batch of legacy fact vectors into the disk-backed vec0 index."""
+        rows = conn.execute(
+            """
+            SELECT fv.fact_id, f.chunk_id, fv.embedding
+            FROM fact_vectors fv
+            JOIN facts f ON f.id = fv.fact_id
+            LEFT JOIN vec_facts vf ON vf.fact_id = fv.fact_id
+            WHERE vf.fact_id IS NULL
+              AND COALESCE(f.status, 'active') = 'active'
+            ORDER BY fv.fact_id
+            LIMIT ?
+            """,
+            (max(1, int(limit)),),
+        ).fetchall()
+        if not rows:
+            return 0
+        with transaction(conn):
+            conn.executemany(
+                "INSERT OR IGNORE INTO vec_facts(fact_id, embedding, chunk_id) VALUES (?, ?, ?)",
+                [
+                    (int(row["fact_id"]), row["embedding"], int(row["chunk_id"]))
+                    for row in rows
+                ],
+            )
+        return len(rows)
 
     def _get_vec_index(
         self,
@@ -240,74 +272,15 @@ class MemoryEngine:
         embedder: TextEmbedder,
     ) -> _VectorIndex:
         idx = self._vec_indexes.get(resolved_db)
-        chunk_cnt = int(conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
-        if idx is not None and len(idx.chunk_ids) == chunk_cnt:
+        if idx is not None:
             return idx
 
-        # Backfill missing precomputed fact_vectors on small/existing user DBs once
-        missing_facts = conn.execute(
-            """
-            SELECT f.id, f.statement
-            FROM facts f
-            LEFT JOIN fact_vectors fv ON fv.fact_id = f.id
-            WHERE fv.fact_id IS NULL AND COALESCE(f.status, 'active') = 'active'
-            LIMIT 500
-            """
-        ).fetchall()
-        if missing_facts and len(missing_facts) < 500:
-            total_missing = int(
-                conn.execute(
-                    "SELECT COUNT(*) FROM facts f LEFT JOIN fact_vectors fv ON fv.fact_id = f.id WHERE fv.fact_id IS NULL AND COALESCE(f.status, 'active') = 'active'"
-                ).fetchone()[0]
-            )
-            if total_missing < 500:
-                stmts = [str(r["statement"]) for r in missing_facts]
-                vecs = embedder.encode_documents(stmts, batch_size=32)
-                with transaction(conn):
-                    conn.executemany(
-                        "INSERT OR IGNORE INTO fact_vectors(fact_id, embedding) VALUES (?, ?)",
-                        [(int(r["id"]), vecs[i].astype(np.float32).tobytes()) for i, r in enumerate(missing_facts)],
-                    )
+        # Migrate a small first batch inline so existing memory files remain useful
+        # immediately. Queue the rest for background indexing instead of loading the
+        # entire legacy fact-vector corpus into RAM or delaying the first retrieval.
+        self._backfill_vec_facts(conn, limit=2000)
 
-        dim = embedder.vector_size
-        v_idx = _VectorIndex(dim)
-        c_rows = conn.execute(
-            "SELECT chunk_id, embedding FROM vec_chunks ORDER BY chunk_id ASC"
-        ).fetchall()
-        if c_rows:
-            cids = np.fromiter((int(r["chunk_id"]) for r in c_rows), dtype=np.int64, count=len(c_rows))
-            cblob = b"".join(r["embedding"] for r in c_rows)
-            cmat = np.frombuffer(cblob, dtype=np.float32).reshape(len(c_rows), dim).copy()
-            norms = np.linalg.norm(cmat, axis=1, keepdims=True)
-            norms = np.where(norms > 1e-12, norms, 1.0)
-            cmat /= norms
-            v_idx.chunk_ids = cids
-            v_idx.chunk_matrix = np.ascontiguousarray(cmat, dtype=np.float32)
-
-        f_rows = conn.execute(
-            """
-            SELECT fv.fact_id, f.chunk_id, f.statement, fv.embedding
-            FROM fact_vectors fv
-            JOIN facts f ON f.id = fv.fact_id
-            WHERE COALESCE(f.status, 'active') = 'active'
-            ORDER BY fv.fact_id ASC
-            """
-        ).fetchall()
-        if f_rows:
-            fids = np.fromiter((int(r["fact_id"]) for r in f_rows), dtype=np.int64, count=len(f_rows))
-            fcids = np.fromiter((int(r["chunk_id"]) for r in f_rows), dtype=np.int64, count=len(f_rows))
-            fblob = b"".join(r["embedding"] for r in f_rows)
-            fmat = np.frombuffer(fblob, dtype=np.float32).reshape(len(f_rows), dim).copy()
-            fnorms = np.linalg.norm(fmat, axis=1, keepdims=True)
-            fnorms = np.where(fnorms > 1e-12, fnorms, 1.0)
-            fmat /= fnorms
-            fmat_norm = np.ascontiguousarray(fmat, dtype=np.float32)
-            v_idx.fact_ids = fids
-            v_idx.fact_chunk_ids = fcids
-            v_idx.fact_matrix = fmat_norm
-            for i, r in enumerate(f_rows):
-                v_idx.fact_vec_by_stmt[str(r["statement"])] = fmat_norm[i]
-
+        v_idx = _VectorIndex(conn, embedder.vector_size)
         self._vec_indexes[resolved_db] = v_idx
         return v_idx
 
@@ -323,13 +296,14 @@ class MemoryEngine:
         return self._embedders[name]
 
     def _get_llm(self) -> LocalLLM:
-        if self._llm is None:
-            self._llm = LocalLLM(
-                cpu_threads=self.config.cpu_threads,
-                cache_dir=self.config.models_cache_dir,
-                offline=self.config.offline,
-            )
-        return self._llm
+        with self._llm_lock:
+            if self._llm is None:
+                self._llm = LocalLLM(
+                    cpu_threads=self.config.cpu_threads,
+                    cache_dir=self.config.models_cache_dir,
+                    offline=self.config.offline,
+                )
+            return self._llm
 
     def _get_conn(self, db_path: str | Path, create: bool = True) -> sqlite3.Connection:
         resolved = str(Path(db_path).expanduser().resolve())
@@ -406,7 +380,149 @@ class MemoryEngine:
             except Exception:
                 pass
 
+    def _get_index_worker_engine(self) -> MemoryEngine:
+        """Create an isolated SQLite worker while sharing the process-wide models."""
+        with self._index_queue_lock:
+            if self._index_worker_engine is None:
+                worker = MemoryEngine(self.config)
+                # Reuse the already loaded embedding/LLM objects: the worker gets
+                # its own lock and SQLite connections, not a second model copy.
+                worker._embedders = self._embedders
+                worker._get_embedder = self._get_embedder  # type: ignore[method-assign]
+                worker._get_llm = self._get_llm  # type: ignore[method-assign]
+                # High-quality deterministic indexing happens on the worker;
+                # optional LLM enrichment remains on the owning engine's queue.
+                worker.enqueue_enrich = self.enqueue_enrich  # type: ignore[method-assign]
+                self._index_worker_engine = worker
+            return self._index_worker_engine
+
+    def _schedule_ingest_jobs(self, db_path: str) -> None:
+        """Schedule durable High-ingest jobs without doing document work inline."""
+        resolved = str(Path(db_path).expanduser().resolve())
+        with self._index_queue_lock:
+            if self._closed or resolved in self._index_queued_dbs:
+                return
+            self._index_queued_dbs.add(resolved)
+            if self._index_thread is None or not self._index_thread.is_alive():
+                self._index_thread = threading.Thread(
+                    target=self._ingest_worker_loop,
+                    name="memory-ingest-worker",
+                    daemon=True,
+                )
+                self._index_thread.start()
+            self._index_queue.put(resolved)
+
+    def _has_pending_ingest_jobs(self, db_path: str) -> bool:
+        try:
+            with self._lock:
+                conn = self._get_conn(db_path, create=False)
+                row = conn.execute(
+                    "SELECT 1 FROM ingest_jobs WHERE attempts < 3 LIMIT 1"
+                ).fetchone()
+                return row is not None
+        except Exception:
+            return False
+
+    def resume_ingest_jobs(self, db_path: str) -> None:
+        """Resume persisted jobs when a memory file is opened by a new process."""
+        if self._has_pending_ingest_jobs(db_path):
+            self._schedule_ingest_jobs(db_path)
+
+    def wait_for_ingest_jobs(self, db_path: str, timeout: float = 300.0) -> bool:
+        """Wait for durable indexing jobs; intended for CLI shutdown and benchmarks."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            self.resume_ingest_jobs(db_path)
+            with self._lock:
+                conn = self._get_conn(db_path, create=False)
+                pending = int(conn.execute(
+                    "SELECT COUNT(*) FROM ingest_jobs WHERE attempts < 3"
+                ).fetchone()[0])
+                failed = int(conn.execute(
+                    "SELECT COUNT(*) FROM ingest_jobs WHERE attempts >= 3"
+                ).fetchone()[0])
+            if pending == 0:
+                return failed == 0
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+
+    def _ingest_worker_loop(self) -> None:
+        while True:
+            try:
+                db_path = self._index_queue.get(timeout=0.5)
+            except queue.Empty:
+                if self._closed:
+                    return
+                continue
+            if db_path is None:
+                return
+            try:
+                self._process_ingest_jobs(db_path)
+            except Exception:
+                # The durable row remains available for a later resume/retry.
+                pass
+            finally:
+                with self._index_queue_lock:
+                    self._index_queued_dbs.discard(db_path)
+                # Close the tiny race where a new job is committed just as this
+                # worker finishes draining the file's queue.
+                if self._has_pending_ingest_jobs(db_path) and not self._closed:
+                    self._schedule_ingest_jobs(db_path)
+
+    def _process_ingest_jobs(self, db_path: str) -> None:
+        worker = self._get_index_worker_engine()
+        with worker._lock:
+            conn = worker._get_conn(db_path, create=False)
+
+        while True:
+            with worker._lock:
+                job = conn.execute(
+                    """
+                    SELECT id, raw_text, effort
+                    FROM ingest_jobs
+                    WHERE attempts < 3
+                    ORDER BY id ASC
+                    LIMIT 1
+                    """
+                ).fetchone()
+            if job is None:
+                break
+
+            job_id = int(job["id"])
+            try:
+                result = json.loads(worker.ingest(
+                    text=str(job["raw_text"]),
+                    db_path=db_path,
+                    enrich=str(job["effort"]).lower() == "high",
+                    async_enrich=str(job["effort"]).lower() == "high",
+                ))
+                if result.get("status") != "ok":
+                    raise RuntimeError(str(result.get("error", "background ingest failed")))
+                with worker._lock:
+                    with transaction(conn):
+                        conn.execute("DELETE FROM ingest_jobs WHERE id = ?", (job_id,))
+            except Exception as exc:
+                with worker._lock:
+                    with transaction(conn):
+                        conn.execute(
+                            """
+                            UPDATE ingest_jobs
+                            SET attempts = attempts + 1, last_error = ?
+                            WHERE id = ?
+                            """,
+                            (str(exc)[:1000], job_id),
+                        )
+
     def close(self) -> None:
+        # Let the current durable indexing job finish before closing the owner's
+        # connections. A timeout is safe: the SQLite queue row survives a restart.
+        with self._index_queue_lock:
+            index_thread = self._index_thread
+            if index_thread is not None and index_thread.is_alive():
+                self._index_queue.put(None)
+        if index_thread is not None and index_thread.is_alive():
+            index_thread.join(timeout=15.0)
         self._closed = True
         with self._bg_lock:
             thread = self._bg_thread
@@ -414,6 +530,12 @@ class MemoryEngine:
                 self._bg_queue.put(None)
         if thread is not None and thread.is_alive():
             thread.join(timeout=15.0)
+        with self._llm_followup_lock:
+            llm_thread = self._llm_followup_thread
+            if llm_thread is not None and llm_thread.is_alive():
+                self._llm_followup_queue.put(None)
+        if llm_thread is not None and llm_thread.is_alive():
+            llm_thread.join(timeout=1.0)
         with self._lock:
             for conn in self._conns.values():
                 try:
@@ -423,6 +545,19 @@ class MemoryEngine:
                     pass
             self._conns.clear()
             self._llm = None
+
+        # The indexing worker owns separate connections. Close them only after
+        # its thread has stopped; otherwise leave the durable job for restart.
+        index_worker = self._index_worker_engine
+        if index_worker is not None and (index_thread is None or not index_thread.is_alive()):
+            with index_worker._lock:
+                for worker_conn in index_worker._conns.values():
+                    try:
+                        checkpoint_db(worker_conn)
+                        worker_conn.close()
+                    except Exception:
+                        pass
+                index_worker._conns.clear()
 
     def checkpoint(self, db_path: str) -> str:
         t0 = time.perf_counter()
@@ -563,6 +698,82 @@ class MemoryEngine:
         except Exception as exc:
             return _error_response(str(exc), db_path, t0)
 
+    def ingest_fast(
+        self,
+        text: str,
+        db_path: str | None = None,
+        effort: str = "high",
+    ) -> str:
+        """Durably queue High ingestion and return before extraction/embedding/indexing."""
+        t0 = time.perf_counter()
+        try:
+            raw_text = "" if text is None else str(text)
+            if not db_path:
+                db_path = f"memory_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.db"
+            level = str(effort).strip().lower()
+            if level not in {"medium", "high"}:
+                raise ValueError("effort must be either 'medium' or 'high'")
+
+            with self._lock:
+                conn = self._get_conn(db_path, create=True)
+                c_hash = content_hash(raw_text)
+                existing = conn.execute(
+                    "SELECT id, seen_count FROM sources WHERE content_hash = ?",
+                    (c_hash,),
+                ).fetchone()
+                if existing is not None:
+                    with transaction(conn):
+                        conn.execute(
+                            "UPDATE sources SET seen_count = seen_count + 1 WHERE id = ?",
+                            (existing["id"],),
+                        )
+                    return _json_dumps({
+                        "status": "ok",
+                        "db_path": str(db_path),
+                        "source_id": int(existing["id"]),
+                        "deduplicated": True,
+                        "chunks_added": 0,
+                        "facts_added": 0,
+                        "pending_ingest_jobs": 0,
+                        "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                    })
+
+                queued = conn.execute(
+                    "SELECT id FROM ingest_jobs WHERE content_hash = ?",
+                    (c_hash,),
+                ).fetchone()
+                with transaction(conn):
+                    if queued is None:
+                        conn.execute(
+                            """
+                            INSERT INTO ingest_jobs(content_hash, raw_text, effort, created_at)
+                            VALUES (?, ?, ?, ?)
+                            """,
+                            (c_hash, raw_text, level, utc_now_iso()),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE ingest_jobs SET attempts = 0, last_error = '' WHERE id = ?",
+                            (queued["id"],),
+                        )
+                pending = int(conn.execute(
+                    "SELECT COUNT(*) FROM ingest_jobs WHERE attempts < 3"
+                ).fetchone()[0])
+
+            self._schedule_ingest_jobs(str(db_path))
+            return _json_dumps({
+                "status": "ok",
+                "db_path": str(db_path),
+                "source_id": None,
+                "deduplicated": queued is not None,
+                "chunks_added": 0,
+                "facts_added": 0,
+                "pending_ingest_jobs": pending,
+                "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            })
+        except Exception as exc:
+            return _error_response(str(exc), db_path, t0)
+
     def ingest(
         self,
         text: str,
@@ -698,6 +909,10 @@ class MemoryEngine:
                                 conn.execute(
                                     "INSERT OR REPLACE INTO fact_vectors(fact_id, embedding) VALUES (?, ?)",
                                     (new_fid, all_vecs[fs_start + f_idx].astype(np.float32).tobytes()),
+                                )
+                                conn.execute(
+                                    "INSERT OR REPLACE INTO vec_facts(fact_id, embedding, chunk_id) VALUES (?, ?, ?)",
+                                    (new_fid, serialize_float32(all_vecs[fs_start + f_idx].astype(np.float32).tolist()), cid),
                                 )
                                 new_fact_ids.append((new_fid, str(f_obj["statement"])))
                                 facts_added += 1
@@ -858,13 +1073,30 @@ class MemoryEngine:
             return _error_response(str(exc), db_path, t0)
 
     def enrich(self, db_path: str, limit: int | None = None) -> str:
-        """Process any pending chunks (enriched = 0) with the local LLM."""
+        """Backfill legacy vector rows and enrich any pending chunks with the local LLM."""
         t0 = time.perf_counter()
         if not db_path:
             return _error_response("db_path is required", db_path, t0)
         try:
+            resolved_db = str(Path(db_path).expanduser().resolve())
             with self._lock:
                 conn = self._get_conn(db_path, create=False)
+
+            # Legacy-file migration is page/batch based and uses the SQLite vec0
+            # table directly. This background path never creates a corpus-sized
+            # in-memory matrix.
+            fact_vectors_indexed = 0
+            while not self._closed:
+                with self._lock:
+                    batch_count = self._backfill_vec_facts(conn, limit=5000)
+                fact_vectors_indexed += batch_count
+                if batch_count < 5000:
+                    break
+            if fact_vectors_indexed:
+                with self._lock:
+                    self._bump_db_version(resolved_db)
+
+            with self._lock:
                 sql = "SELECT id FROM chunks WHERE enriched = 0 ORDER BY id ASC"
                 params: tuple[Any, ...] = ()
                 if limit is not None and limit > 0:
@@ -873,8 +1105,7 @@ class MemoryEngine:
                 rows = conn.execute(sql, params).fetchall()
                 chunk_ids = [int(r["id"]) for r in rows]
 
-            # Run LLM extraction without holding self._lock so fast retrieval stays <30ms
-            resolved_db = str(Path(db_path).expanduser().resolve())
+            # Run LLM extraction without holding self._lock so other DB work can continue.
             res = self._enrich_chunk_ids(conn, chunk_ids, db_path=resolved_db)
 
             with self._lock:
@@ -887,6 +1118,7 @@ class MemoryEngine:
                     "db_path": str(db_path),
                     "chunks_processed": res["chunks_processed"],
                     "chunks_remaining": int(remaining),
+                    "fact_vectors_indexed": fact_vectors_indexed,
                     "facts_added": res["facts_added"],
                     "entities_added": res["entities_added"],
                     "links_added": res["links_added"],
@@ -1013,6 +1245,13 @@ class MemoryEngine:
                             "INSERT OR REPLACE INTO fact_vectors(fact_id, embedding) VALUES (?, ?)",
                             [
                                 (fid, f_vecs[i].astype(np.float32).tobytes())
+                                for i, fid in enumerate(added_llm_fids)
+                            ],
+                        )
+                        conn.executemany(
+                            "INSERT OR REPLACE INTO vec_facts(fact_id, embedding, chunk_id) VALUES (?, ?, ?)",
+                            [
+                                (fid, serialize_float32(f_vecs[i].astype(np.float32).tolist()), cid)
                                 for i, fid in enumerate(added_llm_fids)
                             ],
                         )
@@ -1466,14 +1705,11 @@ class MemoryEngine:
         text: str,
         db_path: str | None,
         top_k: int | None = None,
-        mode: str = "fast",
     ) -> str:
-        """Retrieve relevant facts/chunks via sub-100ms in-memory vector + FTS5 + 2-hop link walk."""
+        """Retrieve relevant facts/chunks using hybrid lexical, vector, entity and graph search."""
         t0 = time.perf_counter()
         if not db_path:
             return _error_response("db_path is required", db_path, t0)
-        if mode not in ("fast", "deep"):
-            return _error_response(f"Invalid mode: {mode}. Must be 'fast' or 'deep'.", db_path, t0)
         if top_k is not None and top_k <= 0:
             return _error_response("top_k must be a positive integer", db_path, t0)
 
@@ -1491,8 +1727,8 @@ class MemoryEngine:
                     return _json_dumps({
                         "status": "ok",
                         "db_path": str(db_path),
-                        "mode": mode,
                         "results": [],
+                        "llm_reranked": False,
                         "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     })
 
@@ -1508,8 +1744,8 @@ class MemoryEngine:
                     return _json_dumps({
                         "status": "ok",
                         "db_path": str(db_path),
-                        "mode": mode,
                         "results": [],
+                        "llm_reranked": False,
                         "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     })
 
@@ -1522,7 +1758,6 @@ class MemoryEngine:
                 )
                 cache_key = (
                     cache_sig,
-                    mode,
                     int(top_k) if top_k is not None else None,
                     raw_query.strip(),
                 )
@@ -1532,8 +1767,8 @@ class MemoryEngine:
                     return _json_dumps({
                         "status": "ok",
                         "db_path": str(db_path),
-                        "mode": mode,
                         "results": [dict(r) for r in cached],
+                        "llm_reranked": cache_key in self._retrieve_llm_cache,
                         "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     })
 
@@ -1545,20 +1780,42 @@ class MemoryEngine:
                     backend=backend,
                     raw_query=raw_query,
                     q_norm=q_norm,
-                    deep_mode=(mode == "deep"),
                     expanded_terms=local_syns,
+                    top_k=top_k,
                 )
 
-                results = self._finalize_fast(candidates, top_k=top_k)
+            # Return the hybrid ranking immediately. A single background worker
+            # uses the local LLM to expand missed short queries or rerank candidates,
+            # then upgrades this cache entry for subsequent identical requests.
+            results = self._finalize_results(candidates, top_k=top_k)
+            with self._lock:
                 self._retrieve_cache[cache_key] = [dict(r) for r in results]
                 if len(self._retrieve_cache) > 256:
-                    self._retrieve_cache.popitem(last=False)
+                    evicted_key, _ = self._retrieve_cache.popitem(last=False)
+                    self._retrieve_llm_cache.discard(evicted_key)
+
+            query_word_count = len(raw_query.split())
+            followup_kind = "rerank" if candidates else (
+                "expand" if 1 < query_word_count <= 6 else ""
+            )
+            if followup_kind:
+                self._schedule_llm_followup({
+                    "kind": followup_kind,
+                    "cache_key": cache_key,
+                    "db_path": str(Path(db_path).expanduser().resolve()),
+                    "backend": backend,
+                    "query": raw_query,
+                    "q_norm": q_norm,
+                    "local_syns": local_syns,
+                    "top_k": top_k,
+                    "candidates": [dict(c) for c in candidates],
+                })
 
             return _json_dumps({
                 "status": "ok",
                 "db_path": str(db_path),
-                "mode": mode,
                 "results": results,
+                "llm_reranked": False,
                 "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             })
         except Exception as exc:
@@ -1572,9 +1829,13 @@ class MemoryEngine:
         backend: str,
         raw_query: str,
         q_norm: str,
-        deep_mode: bool = False,
         expanded_terms: list[str] | None = None,
+        top_k: int | None = None,
     ) -> list[dict[str, Any]]:
+        pool_size = max(
+            CANDIDATE_POOL_PER_SIGNAL,
+            int(top_k) if top_k is not None else CANDIDATE_POOL_PER_SIGNAL,
+        )
         ranks: dict[str, dict[int, int]] = {
             "word": {},
             "trigram": {},
@@ -1610,7 +1871,7 @@ class MemoryEngine:
                     ORDER BY bm
                     LIMIT ?
                     """,
-                    (prefix_q, CANDIDATE_POOL_PER_SIGNAL),
+                    (prefix_q, pool_size),
                 ).fetchall()
                 w_rank = 1
                 for row in rows:
@@ -1629,7 +1890,7 @@ class MemoryEngine:
                 ORDER BY bm
                 LIMIT ?
                 """,
-                (word_q, CANDIDATE_POOL_PER_SIGNAL),
+                (word_q, pool_size),
             ).fetchall()
             w_rank = 1
             for row in rows:
@@ -1652,7 +1913,7 @@ class MemoryEngine:
                         ORDER BY bm
                         LIMIT ?
                         """,
-                        (syn_q, CANDIDATE_POOL_PER_SIGNAL),
+                        (syn_q, pool_size),
                     ).fetchall()
                     s_rank = max(8, len(ranks["word"]) + 4)
                     for row in syn_rows:
@@ -1681,7 +1942,7 @@ class MemoryEngine:
                 ORDER BY bm
                 LIMIT ?
                 """,
-                (tri_q, CANDIDATE_POOL_PER_SIGNAL),
+                (tri_q, pool_size),
             ).fetchall()
             for r_idx, row in enumerate(rows, start=1):
                 ranks["trigram"][int(row["chunk_id"])] = r_idx
@@ -1699,7 +1960,7 @@ class MemoryEngine:
                     ORDER BY bm25(fts_trigram)
                     LIMIT ?
                     """,
-                    (typo_q, CANDIDATE_POOL_PER_SIGNAL),
+                    (typo_q, pool_size),
                 ).fetchall()
                 q_toks_typo = [t for t in content_tokens(q_norm) if len(t) >= 4]
                 kept_rank = 1
@@ -1741,15 +2002,15 @@ class MemoryEngine:
 
         q_vecs = embedder.encode_queries(q_chunks)
         vec_idx = self._get_vec_index(conn, resolved_db, embedder)
-        chunk_vec_sims, best_cue_idx = vec_idx.search_chunks(q_vecs, CANDIDATE_POOL_PER_SIGNAL)
-        fact_vec_sims = vec_idx.search_facts(q_vecs, CANDIDATE_POOL_PER_SIGNAL)
+        chunk_vec_sims, best_cue_idx = vec_idx.search_chunks(q_vecs, pool_size)
+        fact_vec_sims = vec_idx.search_facts(q_vecs, pool_size)
 
         merged_vec_sims: dict[int, float] = dict(chunk_vec_sims)
         for fcid, fsim in fact_vec_sims.items():
             if fcid not in merged_vec_sims or fsim > merged_vec_sims[fcid]:
                 merged_vec_sims[fcid] = fsim
 
-        sorted_vec = sorted(merged_vec_sims.items(), key=lambda x: x[1], reverse=True)[:CANDIDATE_POOL_PER_SIGNAL]
+        sorted_vec = sorted(merged_vec_sims.items(), key=lambda x: x[1], reverse=True)[:pool_size]
         for r_idx, (cid, sim) in enumerate(sorted_vec, start=1):
             ranks["vector"][cid] = r_idx
             vec_sims[cid] = max(0.0, float(sim))
@@ -1814,7 +2075,7 @@ class MemoryEngine:
                 if cid not in ent_chunk_scores or escore > ent_chunk_scores[cid]:
                     ent_chunk_scores[cid] = escore
             for r_idx, (cid, _) in enumerate(
-                sorted(ent_chunk_scores.items(), key=lambda x: x[1], reverse=True)[:CANDIDATE_POOL_PER_SIGNAL],
+                sorted(ent_chunk_scores.items(), key=lambda x: x[1], reverse=True)[:pool_size],
                 start=1,
             ):
                 ranks["entity"][cid] = r_idx
@@ -1899,7 +2160,7 @@ class MemoryEngine:
                 frontier = next_frontier
 
             for r_idx, (cid, _) in enumerate(
-                sorted(hop_chunk_scores.items(), key=lambda x: x[1], reverse=True)[:CANDIDATE_POOL_PER_SIGNAL],
+                sorted(hop_chunk_scores.items(), key=lambda x: x[1], reverse=True)[:pool_size],
                 start=1,
             ):
                 ranks["link"][cid] = r_idx
@@ -1993,11 +2254,8 @@ class MemoryEngine:
             for t in q_tok_list
         ) or 1.0
 
-        min_vec_gate = (
-            (0.46 if deep_mode else MIN_VECTOR_SIMILARITY_NO_LEXICAL)
-            if backend == "bge-small-en-v1.5"
-            else (0.44 if deep_mode else 0.50)
-        )
+        # Unified high-recall retrieval uses the more permissive semantic gate.
+        min_vec_gate = 0.46 if backend == "bge-small-en-v1.5" else 0.44
         median_vec = float(np.median(list(vec_sims.values()))) if len(vec_sims) >= 3 else 0.0
         is_conversational = len(q_chunks) > 1 or q_word_count >= 12
 
@@ -2143,7 +2401,7 @@ class MemoryEngine:
                     scored.append((fb_cid, round(max(0.41, 0.48 - 0.01 * idx_fb), 4), ["vector"]))
 
         scored.sort(key=lambda x: x[1], reverse=True)
-        top_scored = scored[:80]
+        top_scored = scored[: pool_size * 5]
         if not top_scored:
             return []
 
@@ -2397,7 +2655,142 @@ class MemoryEngine:
             reasons.append("Earlier memory (updated by newer record)")
         return "; ".join(reasons) if reasons else "Matched memory signals"
 
-    def _finalize_fast(self, candidates: list[dict[str, Any]], top_k: int | None) -> list[dict[str, Any]]:
+    def _schedule_llm_followup(self, task: dict[str, Any]) -> None:
+        """Queue one asynchronous LLM pass without delaying the retrieval response."""
+        cache_key = task["cache_key"]
+        with self._llm_followup_lock:
+            # Keep the optional LLM queue bounded so a burst of unique queries
+            # cannot create unbounded work or memory pressure.
+            if (
+                self._closed
+                or cache_key in self._llm_followup_inflight
+                or len(self._llm_followup_inflight) >= 4
+            ):
+                return
+            self._llm_followup_inflight.add(cache_key)
+            if self._llm_followup_thread is None or not self._llm_followup_thread.is_alive():
+                self._llm_followup_thread = threading.Thread(
+                    target=self._llm_followup_loop,
+                    name="memory-llm-followup",
+                    daemon=True,
+                )
+                self._llm_followup_thread.start()
+            self._llm_followup_queue.put(task)
+
+    def _llm_followup_loop(self) -> None:
+        while not self._closed:
+            try:
+                task = self._llm_followup_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if task is None or self._closed:
+                break
+            cache_key = task["cache_key"]
+            # Yield to the latency-critical path before running CPU-intensive inference.
+            time.sleep(0.5)
+            try:
+                if not self._closed:
+                    self._process_llm_followup(task)
+            except Exception:
+                # The deterministic result remains cached and usable if the optional
+                # LLM is unavailable or fails to produce a valid response.
+                pass
+            finally:
+                with self._llm_followup_lock:
+                    self._llm_followup_inflight.discard(cache_key)
+
+    def _process_llm_followup(self, task: dict[str, Any]) -> None:
+        cache_key = task["cache_key"]
+        cache_sig = cache_key[0]
+        resolved_db = str(task["db_path"])
+        expected_db_version = int(cache_sig[1])
+        candidates = [dict(c) for c in task.get("candidates", [])]
+
+        if task["kind"] == "expand":
+            llm = self._get_llm()
+            llm_terms = llm.expand_query(str(task["query"]))
+            if not llm_terms or self._closed:
+                return
+            with self._lock:
+                if self._closed or self._db_versions.get(resolved_db, 0) != expected_db_version:
+                    return
+                conn = self._get_conn(resolved_db, create=False)
+                embedder = self._get_embedder(str(task["backend"]))
+                candidates = self._run_five_signal_retrieval(
+                    conn=conn,
+                    resolved_db=resolved_db,
+                    embedder=embedder,
+                    backend=str(task["backend"]),
+                    raw_query=str(task["query"]),
+                    q_norm=str(task["q_norm"]),
+                    expanded_terms=list(dict.fromkeys(list(task.get("local_syns", [])) + llm_terms)),
+                    top_k=task.get("top_k"),
+                )
+
+        llm_reranked = False
+        if candidates:
+            candidates, llm_reranked = self._rerank_candidates(str(task["query"]), candidates)
+        results = self._finalize_results(candidates, task.get("top_k"))
+
+        with self._lock:
+            if self._closed or self._db_versions.get(resolved_db, 0) != expected_db_version:
+                return
+            if cache_key not in self._retrieve_cache:
+                return
+            self._retrieve_cache[cache_key] = [dict(r) for r in results]
+            self._retrieve_cache.move_to_end(cache_key)
+            if llm_reranked:
+                self._retrieve_llm_cache.add(cache_key)
+
+    def _rerank_candidates(
+        self,
+        query: str,
+        candidates: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Rerank only the strongest candidates with the local LLM when available."""
+        if not candidates:
+            return candidates, False
+        try:
+            llm = self._get_llm()
+            evaluation = llm.evaluate_candidates(
+                query,
+                [{"id": int(c["id"]), "fact": str(c["fact"])} for c in candidates[:5]],
+            )
+        except Exception:
+            return candidates, False
+
+        llm_scores: dict[int, tuple[float, str]] = {}
+        for item in evaluation.get("ranked", []) if isinstance(evaluation, dict) else []:
+            try:
+                llm_scores[int(item["id"])] = (
+                    max(0.0, min(1.0, float(item.get("relevance", 0.0)))),
+                    str(item.get("why", "")).strip(),
+                )
+            except (KeyError, TypeError, ValueError):
+                continue
+        if not llm_scores:
+            return candidates, False
+
+        ranked: list[tuple[int, dict[str, Any]]] = []
+        for original_rank, item in enumerate(candidates):
+            updated = dict(item)
+            match = llm_scores.get(int(item["id"]))
+            if match:
+                llm_score, llm_why = match
+                updated["_combined_relevance"] = 0.72 * float(item["relevance"]) + 0.28 * llm_score
+                if llm_why:
+                    updated["why"] = f"{item['why']}; LLM: {llm_why}"
+            else:
+                updated["_combined_relevance"] = float(item["relevance"])
+            ranked.append((original_rank, updated))
+        ranked.sort(key=lambda pair: (float(pair[1]["_combined_relevance"]), -pair[0]), reverse=True)
+        output = []
+        for _, item in ranked:
+            item["relevance"] = float(item.pop("_combined_relevance"))
+            output.append(item)
+        return output, True
+
+    def _finalize_results(self, candidates: list[dict[str, Any]], top_k: int | None) -> list[dict[str, Any]]:
         if top_k is not None:
             selected = candidates[: int(top_k)]
         else:
@@ -2425,15 +2818,11 @@ class MemoryEngine:
         text: str,
         db_path: str | None = None,
         top_k: int | None = None,
-        mode: str = "fast",
         enrich: bool = True,
-        async_enrich: bool = False,
+        async_enrich: bool = True,
     ) -> str:
-        """Retrieve matching memories FIRST, then ingest the new text so it never matches itself."""
+        """Retrieve matching memories first, then ingest the supplied text."""
         t0 = time.perf_counter()
-        if mode not in ("fast", "deep"):
-            return _error_response(f"Invalid mode: {mode}. Must be 'fast' or 'deep'.", db_path, t0)
-
         try:
             if not db_path:
                 new_db = f"memory_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}.db"
@@ -2445,22 +2834,22 @@ class MemoryEngine:
                 return _json_dumps({
                     "status": "ok",
                     "db_path": new_db,
-                    "mode": mode,
                     "results": [],
+                    "llm_reranked": False,
                     "ingest": ing_data,
                     "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 })
 
             db_file = Path(db_path)
             if db_file.exists():
-                ret_data = json.loads(
-                    self.retrieve(text=text, db_path=db_path, top_k=top_k, mode=mode)
-                )
+                ret_data = json.loads(self.retrieve(text=text, db_path=db_path, top_k=top_k))
                 if ret_data.get("status") != "ok":
                     return _json_dumps(ret_data)
                 results = ret_data["results"]
+                llm_reranked = bool(ret_data.get("llm_reranked", False))
             else:
                 results = []
+                llm_reranked = False
 
             ing_data = json.loads(
                 self.ingest(text=text, db_path=db_path, enrich=enrich, async_enrich=async_enrich)
@@ -2471,8 +2860,8 @@ class MemoryEngine:
             return _json_dumps({
                 "status": "ok",
                 "db_path": str(db_path),
-                "mode": mode,
                 "results": results,
+                "llm_reranked": llm_reranked,
                 "ingest": ing_data,
                 "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             })
