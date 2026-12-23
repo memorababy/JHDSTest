@@ -47,7 +47,7 @@ jobs:
           set -o pipefail
           python benchmarks/run_benchmarks.py | tee benchmark-report.json
 
-      - name: Run 10k/100k/1m-token ingest and retrieve scale benchmark
+      - name: Run 10k/100k/1m-token ingest, retrieve and wrapped scale benchmark
         env:
           PYTHONPATH: .
         run: |
