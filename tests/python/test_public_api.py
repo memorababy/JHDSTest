@@ -145,15 +145,9 @@ def test_stats_reports_file_counts_and_process_memory(engine: MemoryEngine, tmp_
     assert result["process_rss_mb"] > 0
 
 
-def test_retrieve_uses_optional_llm_reranker_when_available(
-    engine: MemoryEngine, tmp_path: Path
+def test_llm_reranker_refines_candidates_without_changing_the_fast_api_contract(
+    engine: MemoryEngine,
 ) -> None:
-    data_file = ingest(
-        "The lighthouse lens rotates once every twelve seconds.",
-        data_file=tmp_path / "rerank.db",
-        effort="medium",
-    )
-
     class FakeLLM:
         def evaluate_candidates(self, query: str, candidates: list[dict]) -> dict:
             assert "lighthouse" in query.lower()
@@ -167,10 +161,58 @@ def test_retrieve_uses_optional_llm_reranker_when_available(
             }
 
     engine._get_llm = lambda: FakeLLM()  # type: ignore[method-assign]
-    response = retrieve(data_file, "How often does the lighthouse lens rotate?", top_k=1)
-    assert response["llm_reranked"] is True
-    assert response["results"]
-    assert "LLM: directly answers the query" in response["results"][0]["why"]
+    candidate = {
+        "id": 7,
+        "fact": "The lighthouse lens rotates every twelve seconds.",
+        "relevance": 0.55,
+        "why": "semantic similarity",
+    }
+    reranked, used_llm = engine._rerank_candidates(
+        "How often does the lighthouse lens rotate?",
+        [candidate],
+    )
+    assert used_llm is True
+    assert reranked[0]["relevance"] > candidate["relevance"]
+    assert "LLM: directly answers the query" in reranked[0]["why"]
+
+
+def test_retrieve_returns_immediately_and_upgrades_cached_results_asynchronously(
+    engine: MemoryEngine, tmp_path: Path
+) -> None:
+    import time
+
+    data_file = ingest(
+        "The lighthouse lens rotates once every twelve seconds.",
+        data_file=tmp_path / "async-rerank.db",
+        effort="medium",
+    )
+
+    class FakeLLM:
+        def evaluate_candidates(self, query: str, candidates: list[dict]) -> dict:
+            return {
+                "ranked": [{
+                    "id": candidates[0]["id"],
+                    "relevance": 0.99,
+                    "why": "directly answers the query",
+                }]
+            }
+
+    engine._get_llm = lambda: FakeLLM()  # type: ignore[method-assign]
+    first = retrieve(data_file, "How often does the lighthouse lens rotate?", top_k=1)
+    assert first["status"] == "ok"
+    assert first["llm_reranked"] is False
+    assert first["results"]
+
+    deadline = time.monotonic() + 4.0
+    upgraded = first
+    while time.monotonic() < deadline:
+        time.sleep(0.05)
+        upgraded = retrieve(data_file, "How often does the lighthouse lens rotate?", top_k=1)
+        if upgraded["llm_reranked"]:
+            break
+
+    assert upgraded["llm_reranked"] is True
+    assert "LLM: directly answers the query" in upgraded["results"][0]["why"]
 
 
 def test_legacy_fact_vectors_are_backfilled_into_vec0(

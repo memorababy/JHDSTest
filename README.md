@@ -61,7 +61,9 @@ retrieve(data_file, text, top_k=10) has one retrieval mode. It requires an exist
 6. A short-query fallback that asks the local LLM for related terms only when a multiword query produces no candidates.
 7. A bounded local-LLM rerank over the strongest five candidates, when the local LLM is installed and available.
 
-The deterministic ranker remains available when the optional LLM cannot load. The LLM only reorders retrieved candidates; it does not invent or add new memory facts during retrieval. top_k is a maximum, not a request to pad with weak matches. None returns results above the configured relevance threshold.
+**Latency behavior:** retrieval returns the deterministic hybrid ranking first. A single background worker then performs the optional LLM query expansion or candidate reranking and upgrades the cached result. The first call therefore reports `llm_reranked: false`; a later identical call can return the LLM-refined cache with `llm_reranked: true`. The queue is bounded to four in-flight follow-ups so a burst of unique queries cannot create unbounded work. LLM refinement is best-effort and does not delay the initial result.
+
+The deterministic ranker remains available when the optional LLM cannot load. The LLM only reorders retrieved candidates or supplies search expansion terms; it does not create new memory facts during retrieval. `top_k` is a maximum, not a request to pad with weak matches. `None` returns results above the configured relevance threshold.
 
 ### Wrapped / remember
 

@@ -211,6 +211,11 @@ class MemoryEngine:
         self._vec_indexes: dict[str, _VectorIndex] = {}
         self._db_versions: dict[str, int] = {}
         self._retrieve_cache: OrderedDict[tuple[Any, ...], list[dict[str, Any]]] = OrderedDict()
+        self._retrieve_llm_cache: set[tuple[Any, ...]] = set()
+        self._llm_followup_queue: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._llm_followup_thread: threading.Thread | None = None
+        self._llm_followup_lock = threading.Lock()
+        self._llm_followup_inflight: set[tuple[Any, ...]] = set()
         self._bg_queue: queue.Queue[str | None] = queue.Queue()
         self._bg_queued_dbs: set[str] = set()
         self._bg_lock = threading.Lock()
@@ -220,9 +225,13 @@ class MemoryEngine:
     def _bump_db_version(self, resolved_db: str) -> None:
         self._db_versions[resolved_db] = self._db_versions.get(resolved_db, 0) + 1
         self._vec_indexes.pop(resolved_db, None)
-        stale_keys = [k for k in self._retrieve_cache if k[0] == resolved_db]
+        stale_keys = [
+            k for k in self._retrieve_cache
+            if isinstance(k[0], tuple) and k[0] and k[0][0] == resolved_db
+        ]
         for k in stale_keys:
             self._retrieve_cache.pop(k, None)
+            self._retrieve_llm_cache.discard(k)
 
     def _backfill_vec_facts(self, conn: sqlite3.Connection, limit: int = 2000) -> int:
         """Copy one bounded batch of legacy fact vectors into the disk-backed vec0 index."""
@@ -374,6 +383,12 @@ class MemoryEngine:
                 self._bg_queue.put(None)
         if thread is not None and thread.is_alive():
             thread.join(timeout=15.0)
+        with self._llm_followup_lock:
+            llm_thread = self._llm_followup_thread
+            if llm_thread is not None and llm_thread.is_alive():
+                self._llm_followup_queue.put(None)
+        if llm_thread is not None and llm_thread.is_alive():
+            llm_thread.join(timeout=1.0)
         with self._lock:
             for conn in self._conns.values():
                 try:
@@ -1517,7 +1532,7 @@ class MemoryEngine:
                         "status": "ok",
                         "db_path": str(db_path),
                         "results": [dict(r) for r in cached],
-                        "llm_reranked": self._llm is not None,
+                        "llm_reranked": cache_key in self._retrieve_llm_cache,
                         "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     })
 
@@ -1533,41 +1548,38 @@ class MemoryEngine:
                     top_k=top_k,
                 )
 
-                # Rare fallback: for short multiword queries with no initial hits,
-                # ask the local LLM for a few related terms, then rerun the same
-                # lexical/trigram/vector/entity/graph candidate pipeline.
-                query_word_count = len(raw_query.split())
-                if not candidates and 1 < query_word_count <= 6:
-                    try:
-                        llm_terms = self._get_llm().expand_query(raw_query)
-                    except Exception:
-                        llm_terms = []
-                    if llm_terms:
-                        candidates = self._run_five_signal_retrieval(
-                            conn=conn,
-                            resolved_db=resolved_db,
-                            embedder=embedder,
-                            backend=backend,
-                            raw_query=raw_query,
-                            q_norm=q_norm,
-                            expanded_terms=list(dict.fromkeys(local_syns + llm_terms)),
-                            top_k=top_k,
-                        )
-
-            # LLM inference runs outside the engine-wide database lock so ingestion
-            # and other database work can continue while the shortlist is reranked.
-            candidates, llm_reranked = self._rerank_candidates(raw_query, candidates)
+            # Return the hybrid ranking immediately. A single background worker
+            # uses the local LLM to expand missed short queries or rerank candidates,
+            # then upgrades this cache entry for subsequent identical requests.
             results = self._finalize_results(candidates, top_k=top_k)
             with self._lock:
                 self._retrieve_cache[cache_key] = [dict(r) for r in results]
                 if len(self._retrieve_cache) > 256:
-                    self._retrieve_cache.popitem(last=False)
+                    evicted_key, _ = self._retrieve_cache.popitem(last=False)
+                    self._retrieve_llm_cache.discard(evicted_key)
+
+            query_word_count = len(raw_query.split())
+            followup_kind = "rerank" if candidates else (
+                "expand" if 1 < query_word_count <= 6 else ""
+            )
+            if followup_kind:
+                self._schedule_llm_followup({
+                    "kind": followup_kind,
+                    "cache_key": cache_key,
+                    "db_path": str(Path(db_path).expanduser().resolve()),
+                    "backend": backend,
+                    "query": raw_query,
+                    "q_norm": q_norm,
+                    "local_syns": local_syns,
+                    "top_k": top_k,
+                    "candidates": [dict(c) for c in candidates],
+                })
 
             return _json_dumps({
                 "status": "ok",
                 "db_path": str(db_path),
                 "results": results,
-                "llm_reranked": llm_reranked,
+                "llm_reranked": False,
                 "took_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             })
         except Exception as exc:
@@ -2406,6 +2418,93 @@ class MemoryEngine:
         if is_superseded:
             reasons.append("Earlier memory (updated by newer record)")
         return "; ".join(reasons) if reasons else "Matched memory signals"
+
+    def _schedule_llm_followup(self, task: dict[str, Any]) -> None:
+        """Queue one asynchronous LLM pass without delaying the retrieval response."""
+        cache_key = task["cache_key"]
+        with self._llm_followup_lock:
+            # Keep the optional LLM queue bounded so a burst of unique queries
+            # cannot create unbounded work or memory pressure.
+            if (
+                self._closed
+                or cache_key in self._llm_followup_inflight
+                or len(self._llm_followup_inflight) >= 4
+            ):
+                return
+            self._llm_followup_inflight.add(cache_key)
+            if self._llm_followup_thread is None or not self._llm_followup_thread.is_alive():
+                self._llm_followup_thread = threading.Thread(
+                    target=self._llm_followup_loop,
+                    name="memory-llm-followup",
+                    daemon=True,
+                )
+                self._llm_followup_thread.start()
+            self._llm_followup_queue.put(task)
+
+    def _llm_followup_loop(self) -> None:
+        while not self._closed:
+            try:
+                task = self._llm_followup_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if task is None or self._closed:
+                break
+            cache_key = task["cache_key"]
+            # Yield to the latency-critical path before running CPU-intensive inference.
+            time.sleep(0.5)
+            try:
+                if not self._closed:
+                    self._process_llm_followup(task)
+            except Exception:
+                # The deterministic result remains cached and usable if the optional
+                # LLM is unavailable or fails to produce a valid response.
+                pass
+            finally:
+                with self._llm_followup_lock:
+                    self._llm_followup_inflight.discard(cache_key)
+
+    def _process_llm_followup(self, task: dict[str, Any]) -> None:
+        cache_key = task["cache_key"]
+        cache_sig = cache_key[0]
+        resolved_db = str(task["db_path"])
+        expected_db_version = int(cache_sig[1])
+        candidates = [dict(c) for c in task.get("candidates", [])]
+
+        if task["kind"] == "expand":
+            llm = self._get_llm()
+            llm_terms = llm.expand_query(str(task["query"]))
+            if not llm_terms or self._closed:
+                return
+            with self._lock:
+                if self._closed or self._db_versions.get(resolved_db, 0) != expected_db_version:
+                    return
+                conn = self._get_conn(resolved_db, create=False)
+                embedder = self._get_embedder(str(task["backend"]))
+                candidates = self._run_five_signal_retrieval(
+                    conn=conn,
+                    resolved_db=resolved_db,
+                    embedder=embedder,
+                    backend=str(task["backend"]),
+                    raw_query=str(task["query"]),
+                    q_norm=str(task["q_norm"]),
+                    expanded_terms=list(dict.fromkeys(list(task.get("local_syns", [])) + llm_terms)),
+                    top_k=task.get("top_k"),
+                )
+
+        llm_reranked = False
+        if candidates:
+            candidates, llm_reranked = self._rerank_candidates(str(task["query"]), candidates)
+        results = self._finalize_results(candidates, task.get("top_k"))
+
+        with self._lock:
+            if self._closed or self._db_versions.get(resolved_db, 0) != expected_db_version:
+                return
+            if cache_key not in self._retrieve_cache:
+                return
+            self._retrieve_cache[cache_key] = [dict(r) for r in results]
+            self._retrieve_cache.move_to_end(cache_key)
+            if llm_reranked:
+                self._retrieve_llm_cache.add(cache_key)
 
     def _rerank_candidates(
         self,
