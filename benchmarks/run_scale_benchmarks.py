@@ -14,7 +14,7 @@ from pathlib import Path
 
 import psutil
 
-from memory_engine import close, get_default_engine, ingest, initialize, retrieve, stats
+from memory_engine import close, get_default_engine, ingest, initialize, retrieve, stats, wrapped
 
 
 SENTENCE = (
@@ -45,6 +45,15 @@ def run_case(token_count: int, effort: str, root: Path, tokenizer) -> dict:
     result = retrieve(data_file, "Which database does Project Atlas use?", top_k=5)
     retrieve_ms = (time.perf_counter() - started) * 1000.0
 
+    started = time.perf_counter()
+    wrapped_result = wrapped(
+        "Project Atlas also keeps its searchable memory in a portable SQLite file.",
+        data_file=data_file,
+        effort=effort,
+        top_k=5,
+    )
+    wrapped_ms = (time.perf_counter() - started) * 1000.0
+
     info = stats(data_file)
     return {
         "input_tokens_requested": token_count,
@@ -53,6 +62,9 @@ def run_case(token_count: int, effort: str, root: Path, tokenizer) -> dict:
         "ingest_ms": round(ingest_ms, 2),
         "retrieve_ms": round(retrieve_ms, 2),
         "retrieve_within_1s": retrieve_ms < 1000.0,
+        "wrapped_ms": round(wrapped_ms, 2),
+        "wrapped_within_1s": wrapped_ms < 1000.0,
+        "wrapped_result_count": len(wrapped_result.get("results", [])),
         "source_count": info.get("sources"),
         "chunk_count": info.get("chunks"),
         "fact_count": info.get("facts"),
