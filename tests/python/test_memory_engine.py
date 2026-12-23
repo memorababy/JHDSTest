@@ -18,6 +18,11 @@ from memory_engine.text_utils import chunk_text, normalize_search_text
 def shared_engine() -> MemoryEngine:
     eng = MemoryEngine(RuntimeConfig())
     eng.preload(load_llm=True)
+    # The suite below intentionally exercises the real LLM extraction/enrichment
+    # path. Keep retrieval reranking out of this shared, concurrent ONNX stress
+    # fixture: the dedicated public-API tests validate the async rerank queue with
+    # a deterministic fake LLM, without running llama.cpp and ONNX at once.
+    eng._schedule_llm_followup = lambda _task: None  # type: ignore[method-assign]
     yield eng
     eng.close()
 
