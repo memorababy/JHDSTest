@@ -81,9 +81,21 @@ def main() -> int:
         default=["medium", "high"],
     )
     parser.add_argument("--skip-warm-llm", action="store_true")
+    parser.add_argument(
+        "--disable-background-llm",
+        action="store_true",
+        help="Disable LLM background jobs so this pass measures the synchronous return-path latency only",
+    )
     args = parser.parse_args()
 
     initialize(load_llm=not args.skip_warm_llm)
+    if args.disable_background_llm:
+        # High effort's API returns after deterministic extraction/indexing and
+        # queues optional local-LLM enrichment. Suppress that queue only during
+        # this throughput benchmark; real LLM enrichment is covered by tests.
+        engine = get_default_engine()
+        engine.enqueue_enrich = lambda _db_path: None  # type: ignore[method-assign]
+        engine._schedule_llm_followup = lambda _task: None  # type: ignore[method-assign]
     report = []
     try:
         with tempfile.TemporaryDirectory(prefix="memory-scale-") as tmp:
@@ -93,7 +105,10 @@ def main() -> int:
                 for token_count in args.tokens:
                     report.append(run_case(token_count, effort, root, tokenizer))
                     print(json.dumps(report[-1], ensure_ascii=False))
-        print(json.dumps({"scale_benchmark": report}, ensure_ascii=False, indent=2))
+        print(json.dumps({
+            "scale_benchmark": report,
+            "background_llm_disabled_for_return_path_measurement": bool(args.disable_background_llm),
+        }, ensure_ascii=False, indent=2))
     finally:
         close()
     return 0

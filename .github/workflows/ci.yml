@@ -8,7 +8,7 @@ on:
 jobs:
   python-tests-and-benchmarks:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -47,10 +47,23 @@ jobs:
           set -o pipefail
           python benchmarks/run_benchmarks.py | tee benchmark-report.json
 
-      - name: Upload benchmark report
+      - name: Run 10k/100k/1m-token ingest and retrieve scale benchmark
+        env:
+          PYTHONPATH: .
+        run: |
+          set -o pipefail
+          python benchmarks/run_scale_benchmarks.py \
+            --tokens 10000 100000 1000000 \
+            --efforts medium high \
+            --skip-warm-llm \
+            --disable-background-llm | tee scale-benchmark-report.json
+
+      - name: Upload benchmark reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: memory-engine-benchmark-report
-          path: benchmark-report.json
+          name: memory-engine-benchmark-reports
+          path: |
+            benchmark-report.json
+            scale-benchmark-report.json
           if-no-files-found: ignore

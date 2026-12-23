@@ -148,8 +148,9 @@ PYTHONPATH=. python -m pytest -v tests/python/
 # Existing retrieval latency, Recall@10 and 10k/100k corpus benchmark
 PYTHONPATH=. python benchmarks/run_benchmarks.py
 
-# Optional input-size benchmark: 10k, 100k and 1m tokenizer tokens, both efforts
-PYTHONPATH=. python benchmarks/run_scale_benchmarks.py --tokens 10000 100000 1000000 --efforts medium high
+# Full input-size benchmark: 10k, 100k and 1m tokenizer tokens, both efforts
+# Disable only background LLM work to measure the synchronous data-file return path.
+PYTHONPATH=. python benchmarks/run_scale_benchmarks.py --tokens 10000 100000 1000000 --efforts medium high --skip-warm-llm --disable-background-llm
 ~~~
 
-The API tests cover Medium/High ingest, required file + query retrieval, top-k limits, wrapped retrieve-before-ingest behavior, LLM reranking and RSS reporting. The retrieval benchmark measures Recall@10, p50/p95/p99 latency and RSS on 10k/100k-item corpora. The scale benchmark measures ingest and retrieve time for exact tokenizer token counts in both effort modes; the 1m-token case is intentionally opt-in because it is a large CPU workload. Run it on the hardware and model configuration you intend to deploy; latency and RAM numbers are not portable across CPUs.
+The API tests cover Medium/High ingest, required file + query retrieval, top-k limits, wrapped retrieve-before-ingest behavior, LLM reranking and RSS reporting. The retrieval benchmark measures Recall@10, p50/p95/p99 latency and RSS on 10k/100k-item corpora. CI runs the scale benchmark at 10k, 100k and 1m exact tokenizer tokens in both effort modes. It disables optional background LLM jobs during this one timing pass so it measures the synchronous return path; separate unit tests cover actual LLM extraction and reranking. Run it on the hardware and model configuration you intend to deploy; latency and RAM numbers are not portable across CPUs.
