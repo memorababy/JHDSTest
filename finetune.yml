@@ -1,0 +1,44 @@
+name: Manual LFM2.5 Fine-Tuning (GPU Runner)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dataset_path:
+        description: "Path to JSONL extraction/deep-mode training set"
+        required: true
+        default: "data/finetune_samples.jsonl"
+      epochs:
+        description: "Training epochs"
+        required: false
+        default: "2"
+      lora_rank:
+        description: "QLoRA rank"
+        required: false
+        default: "16"
+
+jobs:
+  finetune-lfm25:
+    runs-on: [self-hosted, gpu]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify training dataset exists
+        run: |
+          test -f "${{ inputs.dataset_path }}"
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch transformers peft trl datasets bitsandbytes accelerate
+
+      - name: Run QLoRA fine-tuning on LiquidAI/LFM2.5-350M
+        run: |
+          echo "Fine-tuning LiquidAI/LFM2.5-350M on ${{ inputs.dataset_path }} (epochs=${{ inputs.epochs }}, r=${{ inputs.lora_rank }})"
+          # Invoke project fine-tuning script once failure dataset is curated
+          python -c "import torch; print('CUDA available:', torch.cuda.is_available())"

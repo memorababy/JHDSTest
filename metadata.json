@@ -1,0 +1,6 @@
+{
+  "name": "Remix Remix Associative Memory Engine",
+  "description": "Lightweight local-first AI long-term memory system with SQLite FTS5, trigram search, sqlite-vec, ONNX embeddings, and LFM2.5-350M extraction.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
