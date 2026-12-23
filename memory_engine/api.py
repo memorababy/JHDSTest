@@ -22,11 +22,15 @@ _DEFAULT_ENGINE: MemoryEngine | None = None
 
 
 def get_default_engine() -> MemoryEngine:
-    """Return the process-wide engine so model weights and indexes stay warm."""
+    """Return the process-wide engine; load heavyweight models only when needed.
+
+    High ingest only hashes and durably queues raw text, so creating the engine
+    must not synchronously download or load an embedding model. Call initialize()
+    at application startup to warm models for retrieval and background indexing.
+    """
     global _DEFAULT_ENGINE
     if _DEFAULT_ENGINE is None:
         _DEFAULT_ENGINE = MemoryEngine()
-        _DEFAULT_ENGINE.preload(load_llm=False)
     return _DEFAULT_ENGINE
 
 
