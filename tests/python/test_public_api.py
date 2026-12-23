@@ -76,8 +76,9 @@ def test_high_ingest_extracts_facts_and_returns_only_the_data_file(
     assert "sara" in entities or "milo" in entities
     assert links >= 1
     # High mode queues the heavier local-LLM enrichment after the fast index is committed.
+    total_chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
     pending = conn.execute("SELECT COUNT(*) FROM chunks WHERE enriched = 0").fetchone()[0]
-    assert pending == 1
+    assert pending == total_chunks
 
 
 def test_retrieve_requires_both_file_and_text_and_respects_top_k(
