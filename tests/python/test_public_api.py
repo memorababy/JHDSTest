@@ -58,6 +58,8 @@ def test_high_ingest_fast_ack_is_durable_and_under_300ms(
     # Isolate the acknowledgement path from background CPU contention. The
     # separate High test verifies the worker completes full fact/entity/link indexing.
     engine._schedule_ingest_jobs = lambda _db_path: None  # type: ignore[method-assign]
+    # Prove a cold High ingest does not load the embedding model on the API path.
+    engine._embedders.clear()
     text = (
         "Sara has a dog called Milo. Milo likes tennis balls. "
         "Sara lives in Amsterdam. "
@@ -73,6 +75,7 @@ def test_high_ingest_fast_ack_is_durable_and_under_300ms(
 
     assert data_file.is_file()
     assert elapsed_ms < 300.0
+    assert not engine._embedders
     conn = engine._get_conn(data_file, create=False)
     queued = conn.execute(
         "SELECT raw_text, effort FROM ingest_jobs"
