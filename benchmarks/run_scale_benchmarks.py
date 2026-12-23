@@ -32,6 +32,22 @@ def make_input(token_count: int, tokenizer) -> tuple[str, int]:
     return text, actual_tokens
 
 
+def wait_for_indexing(data_file: Path, timeout: float = 3600.0) -> float:
+    """Wait outside the measured API call until the durable index queue is drained."""
+    started = time.perf_counter()
+    deadline = started + timeout
+    while time.perf_counter() < deadline:
+        info = stats(data_file)
+        pending = int(info.get("pending_ingest_jobs", 0))
+        failed = int(info.get("failed_ingest_jobs", 0))
+        if failed:
+            raise RuntimeError(f"{failed} background ingest job(s) failed for {data_file}")
+        if pending == 0:
+            return (time.perf_counter() - started) * 1000.0
+        time.sleep(0.01)
+    raise TimeoutError(f"background indexing did not finish within {timeout:.0f}s")
+
+
 def run_case(token_count: int, effort: str, root: Path, tokenizer) -> dict:
     process = psutil.Process()
     text, actual_tokens = make_input(token_count, tokenizer)
@@ -40,6 +56,9 @@ def run_case(token_count: int, effort: str, root: Path, tokenizer) -> dict:
     started = time.perf_counter()
     data_file = ingest(text, data_file=path, effort=effort)
     ingest_ms = (time.perf_counter() - started) * 1000.0
+    # Ingest latency measures only the durable API return path. Wait separately
+    # before retrieval so quality is evaluated against the completed full index.
+    indexing_wait_ms = wait_for_indexing(path)
 
     started = time.perf_counter()
     result = retrieve(data_file, "Which database does Project Atlas use?", top_k=5)
@@ -53,6 +72,7 @@ def run_case(token_count: int, effort: str, root: Path, tokenizer) -> dict:
         top_k=5,
     )
     wrapped_ms = (time.perf_counter() - started) * 1000.0
+    wrapped_indexing_wait_ms = wait_for_indexing(data_file)
 
     info = stats(data_file)
     return {
@@ -60,6 +80,9 @@ def run_case(token_count: int, effort: str, root: Path, tokenizer) -> dict:
         "input_tokens_actual": actual_tokens,
         "effort": effort,
         "ingest_ms": round(ingest_ms, 2),
+        "api_ingest_under_300ms": ingest_ms < 300.0,
+        "indexing_wait_ms": round(indexing_wait_ms, 2),
+        "wrapped_indexing_wait_ms": round(wrapped_indexing_wait_ms, 2),
         "retrieve_ms": round(retrieve_ms, 2),
         "retrieve_within_1s": retrieve_ms < 1000.0,
         "wrapped_ms": round(wrapped_ms, 2),
