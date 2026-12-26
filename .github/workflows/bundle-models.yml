@@ -29,7 +29,56 @@ jobs:
           python-version: "3.11"
 
       - name: Install Hugging Face download client
+        if: steps.assets.outputs.present != 'true'
         run: python -m pip install --upgrade "huggingface_hub==2.8.0"
+
+      - name: Check for already committed model assets
+        id: assets
+        run: |
+          if git ls-tree -r --name-only HEAD | grep -q '^models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf      - name: Download pinned local LLM weights and tokenizer
+        if: steps.assets.outputs.present != 'true'
+        run: |
+          mkdir -p models/llm
+          hf download Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF \
+            qwen2.5-coder-0.5b-instruct-q4_0.gguf \
+            --revision ebb2015119c907b064c512bf053e945850b5875f \
+            --local-dir models/llm
+          hf download Qwen/Qwen2.5-Coder-0.5B-Instruct tokenizer.json \
+            --revision ea3f2471cf1b1f0db85067f1ef93848e38e88c25 \
+            --local-dir models/llm
+          test "$(stat -c%s models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf)" -gt 400000000
+          test "$(stat -c%s models/llm/tokenizer.json)" -gt 1000000
+          stat -c "%n %s bytes" models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf models/llm/tokenizer.json
+
+      - name: Download pinned local embedding model and tokenizer
+        if: steps.assets.outputs.present != 'true'
+        run: |
+          mkdir -p models/embeddings/bge-small-en-v1.5
+          hf download Xenova/bge-small-en-v1.5 \
+            onnx/model_quantized.onnx tokenizer.json \
+            --revision ea104dacec62c0de699686887e3f920caeb4f3e3 \
+            --local-dir models/embeddings/bge-small-en-v1.5
+          test "$(stat -c%s models/embeddings/bge-small-en-v1.5/onnx/model_quantized.onnx)" -gt 30000000
+          test "$(stat -c%s models/embeddings/bge-small-en-v1.5/tokenizer.json)" -gt 500000
+          stat -c "%n %s bytes" models/embeddings/bge-small-en-v1.5/onnx/model_quantized.onnx models/embeddings/bge-small-en-v1.5/tokenizer.json
+
+      - name: Track model binaries with Git LFS and commit assets
+        if: steps.assets.outputs.present != 'true'
+        run: |
+          git lfs install
+          git lfs track "models/**/*.gguf" "models/**/*.onnx"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .gitattributes models/
+          git commit -m "Bundle offline Qwen and BGE model assets"
+          git fetch origin "${GITHUB_REF_NAME}"
+          git rebase "origin/${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Download pinned local LLM weights and tokenizer
         run: |
