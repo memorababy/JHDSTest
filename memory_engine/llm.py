@@ -6,9 +6,8 @@ import json
 import re
 import threading
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any
-
-from huggingface_hub import hf_hub_download
 
 from .config import DEFAULT_CPU_THREADS, LLM_MODEL
 from .db import VALID_ENTITY_TYPES
@@ -116,22 +115,21 @@ _GENERIC_ALIAS_BLOCKLIST = STOPWORDS | {
 
 
 def _download_llm(cache_dir: str | None, offline: bool) -> str:
-    kwargs: dict[str, object] = {
-        "repo_id": LLM_MODEL["repo_id"],
-        "filename": LLM_MODEL["gguf_file"],
-    }
-    if cache_dir:
-        kwargs["cache_dir"] = cache_dir
-    if offline:
-        return hf_hub_download(**kwargs, local_files_only=True)  # type: ignore[arg-type]
-    try:
-        return hf_hub_download(**kwargs, local_files_only=True)  # type: ignore[arg-type]
-    except Exception:
-        return hf_hub_download(**kwargs)  # type: ignore[arg-type]
+    """Resolve only the checked-in model; never contact Hugging Face at runtime."""
+    del cache_dir, offline
+    project_root = Path(__file__).resolve().parents[1]
+    model_path = project_root / str(LLM_MODEL["local_path"])
+    tokenizer_path = project_root / str(LLM_MODEL["tokenizer_path"])
+    missing = [str(path) for path in (model_path, tokenizer_path) if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            "Offline model assets are missing from the project: " + ", ".join(missing)
+        )
+    return str(model_path)
 
 
 class LocalLLM:
-    """Wrapper around LFM2.5-350M-QAD-Q4_0 GGUF via llama-cpp-python."""
+    """Wrapper around bundled Qwen2.5-Coder Q4_0 GGUF via llama-cpp-python."""
 
     def __init__(
         self,
