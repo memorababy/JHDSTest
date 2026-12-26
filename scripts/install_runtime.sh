@@ -13,5 +13,6 @@ export FORCE_CMAKE=1
 export CMAKE_BUILD_PARALLEL_LEVEL=4
 python -m pip install -r requirements.txt
 python -m pip install cmake ninja scikit-build-core
-python -m pip install --no-build-isolation --no-binary=:all: --no-cache-dir llama-cpp-python==0.3.38
+          pip install --only-binary=:all: 'numpy<3'
+python -m pip install --no-build-isolation --no-deps --no-binary=:all: --no-cache-dir llama-cpp-python==0.3.38
 python -m pip install -e . --no-deps
