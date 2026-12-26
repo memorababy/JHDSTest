@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import platform
+import resource
 import statistics
 import time
 from email import policy
@@ -62,6 +63,7 @@ def main() -> None:
     model_load_started = time.perf_counter()
     accuracy_rows = []
     latencies_ms: list[float] = []
+    accuracy_latencies_ms: list[float] = []
     input_sizes: list[int] = []
     output_sizes: list[int] = []
     response_sizes: list[int] = []
@@ -81,6 +83,7 @@ def main() -> None:
                 },
             )
             elapsed_ms = (time.perf_counter() - started) * 1000.0
+            accuracy_latencies_ms.append(elapsed_ms)
             if response.status_code != 200:
                 accuracy_rows.append({
                     "id": case["id"],
@@ -122,6 +125,7 @@ def main() -> None:
             response_sizes.append(len(response.content))
 
         rss_mb = process.memory_info().rss / (1024 * 1024)
+        peak_rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
         memory_total_mb = psutil.virtual_memory().total / (1024 * 1024)
 
     passed_count = sum(row["passed"] for row in accuracy_rows)
@@ -150,6 +154,8 @@ def main() -> None:
             "slowest_ms": round(max(latencies_ms), 2),
             "fastest_ms": round(min(latencies_ms), 2),
             "all_under_1000ms": max(latencies_ms) <= 1000.0,
+            "accuracy_case_slowest_ms": round(max(accuracy_latencies_ms), 2),
+            "all_130_requests_under_1000ms": max(max(latencies_ms), max(accuracy_latencies_ms)) <= 1000.0,
             "input_bytes_min": min(input_sizes),
             "input_bytes_max": max(input_sizes),
             "output_files_bytes_min": min(output_sizes),
@@ -164,6 +170,8 @@ def main() -> None:
             "physical_cpu_count": psutil.cpu_count(logical=False),
             "system_ram_mb": round(memory_total_mb, 1),
             "process_rss_mb_after_benchmark": round(rss_mb, 1),
+            "peak_process_rss_mb": round(peak_rss_mb, 1),
+            "under_1gb_process_ram": peak_rss_mb < 1024.0,
             "model_load_ms": round(model_load_ms, 2),
         },
         "scope": "In-process HTTP via FastAPI TestClient; includes request handling, model inference, SQL/JSON serialization and multipart response creation, but excludes external network transit.",
