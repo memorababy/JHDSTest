@@ -1,6 +1,6 @@
 """Real-model SQL correctness, large-file HTTP, isolation and offline benchmark."""
 from __future__ import annotations
-import json,math,os,platform,socket,sqlite3,statistics,subprocess,sys,threading,time,uuid
+import io,json,math,os,platform,socket,sqlite3,statistics,subprocess,sys,threading,time,uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr,redirect_stdout
 from email import policy
