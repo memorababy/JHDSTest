@@ -11,26 +11,16 @@ from typing import Sequence
 import numpy as np
 import onnxruntime as ort
 import tokenizers
-from huggingface_hub import hf_hub_download
 
 from .config import DEFAULT_CPU_THREADS, DEFAULT_EMBEDDING_BACKEND, EMBEDDING_MODELS
 
 
-def _download_with_offline_fallback(
-    repo_id: str,
-    filename: str,
-    cache_dir: str | None,
-    offline: bool,
-) -> str:
-    kwargs: dict[str, object] = {"repo_id": repo_id, "filename": filename}
-    if cache_dir:
-        kwargs["cache_dir"] = cache_dir
-    if offline:
-        return hf_hub_download(**kwargs, local_files_only=True)  # type: ignore[arg-type]
-    try:
-        return hf_hub_download(**kwargs, local_files_only=True)  # type: ignore[arg-type]
-    except Exception:
-        return hf_hub_download(**kwargs)  # type: ignore[arg-type]
+def _local_model_file(model_dir: Path, filename: str) -> str:
+    """Resolve a bundled model asset without network or cache fallback."""
+    path = model_dir / filename
+    if not path.is_file():
+        raise FileNotFoundError(f"Required offline model asset is missing: {path}")
+    return str(path)
 
 
 class TextEmbedder:
@@ -50,12 +40,15 @@ class TextEmbedder:
         self.vector_size = int(self.spec["vector_size"])
         self.max_tokens = int(self.spec["max_tokens"])
 
-        repo = str(self.spec["repo_id"])
-        tok_path = _download_with_offline_fallback(repo, str(self.spec["tokenizer_file"]), cache_dir, offline)
-        onnx_path = _download_with_offline_fallback(repo, str(self.spec["onnx_file"]), cache_dir, offline)
+        del offline
+        project_root = Path(__file__).resolve().parents[1]
+        model_root = Path(cache_dir) if cache_dir else project_root / "models"
+        model_dir = model_root / "embeddings" / backend
+        tok_path = _local_model_file(model_dir, str(self.spec["tokenizer_file"]))
+        onnx_path = _local_model_file(model_dir, str(self.spec["onnx_file"]))
         data_file = self.spec.get("onnx_data_file")
         if data_file:
-            _download_with_offline_fallback(repo, str(data_file), cache_dir, offline)
+            _local_model_file(model_dir, str(data_file))
 
         # Ensure tokenizer runs cleanly offline without remote calls
         raw_tok = tokenizers.Tokenizer.from_file(tok_path)
