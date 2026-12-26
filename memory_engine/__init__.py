@@ -1,18 +1,12 @@
-"""Public API for the headless associative memory package."""
+"""Public API for the stateless, local-model memory service."""
 
-from .api import close, get_default_engine, ingest, initialize, remember, retrieve, stats, wrapped
-from .config import RuntimeConfig
-from .engine import MemoryEngine
+from .llm import LocalMemoryModel, ModelBusyError
+from .stateless import append_sql_without_rewriting, build_multipart_response, process_request
 
 __all__ = [
-    "MemoryEngine",
-    "RuntimeConfig",
-    "initialize",
-    "close",
-    "get_default_engine",
-    "ingest",
-    "retrieve",
-    "remember",
-    "wrapped",
-    "stats",
+    "LocalMemoryModel",
+    "ModelBusyError",
+    "append_sql_without_rewriting",
+    "build_multipart_response",
+    "process_request",
 ]
