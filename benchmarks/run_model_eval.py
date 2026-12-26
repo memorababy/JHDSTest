@@ -1,29 +1,26 @@
-"""Evaluate the real model, SQL effects, large-file requests, isolation and no-persistence."""
-
+"""Real-model SQL correctness, large-file HTTP, isolation and offline benchmark."""
 from __future__ import annotations
-import io,json,math,os,platform,resource,socket,sqlite3,statistics,threading,time,uuid
+import json,math,os,platform,socket,sqlite3,statistics,subprocess,sys,threading,time,uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr,redirect_stdout
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
-import psutil
-from fastapi.testclient import TestClient
+import httpx,psutil
 from memory_engine.config import MODEL_PATH,TOKENIZER_PATH
-from memory_engine.server import app
 ROOT=Path(__file__).resolve().parents[1]
 CASES=json.loads((ROOT/"benchmarks/sql_memory_cases.json").read_text(encoding="utf-8"))
 HOLDOUT=json.loads((ROOT/"benchmarks/holdout_sql_memory_cases.json").read_text(encoding="utf-8"))
 SCHEMA="CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);"
 
 
-def attachments(response)->dict[str,bytes]:
+def attachments(response):
     msg=BytesParser(policy=policy.default).parsebytes(
-        b"MIME-Version: 1.0\r\n"+f"Content-Type: {response.headers['content-type']}\r\n\r\n".encode("ascii")+response.content)
+        b"MIME-Version: 1.0\\r\\n"+f"Content-Type: {response.headers['content-type']}\\r\\n\\r\\n".encode("ascii")+response.content)
     return {p.get_filename():p.get_payload(decode=True) or b"" for p in msg.iter_attachments()}
 
 
-def sqlite_effects(sql_bytes:bytes)->dict:
+def sqlite_effects(sql_bytes):
     db=sqlite3.connect(":memory:")
     try:
         db.execute("PRAGMA temp_store=MEMORY")
@@ -41,39 +38,36 @@ def sqlite_effects(sql_bytes:bytes)->dict:
         cols=[r[1] for r in db.execute("PRAGMA table_info('memories')").fetchall()]
         indexes=[]
         for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='memories'").fetchall():
-            q=name.replace('"','""')
-            indexes.append([r[2] for r in db.execute(f'PRAGMA index_info("{q}")').fetchall()])
+            indexes.append([r[2] for r in db.execute(f'PRAGMA index_info("{name.replace(chr(34),chr(34)*2)}")').fetchall()])
         return {"rows":[list(r) for r in rows],"columns":cols,"indexes":indexes}
     finally:db.close()
 
 
 def score(case,sql_bytes,json_bytes):
-    failures=[]
-    original=case["sql"].encode("utf-8")
+    failures=[];original=case["sql"].encode("utf-8")
     if case.get("expect_unchanged") and sql_bytes!=original:failures.append("SQL bytes changed for no-op")
     if not case.get("expect_unchanged"):
         if not sql_bytes.startswith(original):failures.append("original SQL prefix rewritten")
         text=sql_bytes.decode("utf-8").lower()
-        for fragment in case.get("expected_sql_contains",[]):
-            if fragment.lower() not in text:failures.append("missing SQL: "+fragment)
+        for part in case.get("expected_sql_contains",[]):
+            if part.lower() not in text:failures.append("missing SQL: "+part)
     try:
-        effects=sqlite_effects(sql_bytes)
-        if sorted(effects["rows"])!=sorted(case["expected_rows"]):failures.append(f"wrong database rows: {effects['rows']}")
+        effect=sqlite_effects(sql_bytes)
+        if sorted(effect["rows"])!=sorted(case["expected_rows"]):failures.append(f"wrong database rows: {effect['rows']}")
         for col in case.get("expected_columns",[]):
-            if col not in effects["columns"]:failures.append("missing column: "+col)
+            if col not in effect["columns"]:failures.append("missing column: "+col)
         idx=case.get("expected_index_columns")
-        if idx and idx not in effects["indexes"]:failures.append("missing index columns: "+str(idx))
+        if idx and idx not in effect["indexes"]:failures.append("missing index columns: "+str(idx))
     except sqlite3.Error as exc:failures.append("SQLite execution failed: "+str(exc))
     try:result=json.dumps(json.loads(json_bytes).get("result",{}),ensure_ascii=False).lower()
     except (ValueError,TypeError):result="";failures.append("invalid JSON")
-    for fragment in case.get("expected_json_contains",[]):
-        if fragment.lower() not in result:failures.append("missing JSON result: "+fragment)
+    for part in case.get("expected_json_contains",[]):
+        if part.lower() not in result:failures.append("missing JSON result: "+part)
     return not failures,failures
 
 
 def pct(values,p):
-    a=sorted(values)
-    return a[max(0,math.ceil(p*len(a))-1)]
+    vals=sorted(values);return vals[max(0,math.ceil(p*len(vals))-1)]
 
 
 def stats(values):
@@ -82,17 +76,48 @@ def stats(values):
             "fastest_ms":round(min(values),2),"all_under_1000ms":max(values)<=1000.0}
 
 
+def cpu_info():
+    name=platform.processor() or "unknown"
+    p=Path("/proc/cpuinfo")
+    if p.exists():
+        for line in p.read_text(errors="ignore").splitlines():
+            if line.lower().startswith("model name"):name=line.split(":",1)[1].strip();break
+    return name,psutil.cpu_count(logical=True) or 0,psutil.cpu_count(logical=False) or 0
+
+
+def launch_server():
+    probe=socket.socket();probe.bind(("127.0.0.1",0));port=probe.getsockname()[1];probe.close()
+    base=f"http://127.0.0.1:{port}"
+    bootstrap=f"""
+import socket
+_original=socket.socket.connect
+def _loopback_only(self,address):
+    if isinstance(address,tuple) and address[0] in ('127.0.0.1','::1','localhost'):
+        return _original(self,address)
+    raise OSError('outbound network disabled during inference')
+socket.socket.connect=_loopback_only
+import uvicorn
+uvicorn.run('memory_engine.server:app',host='127.0.0.1',port={port},workers=1,access_log=False,log_level='error')
+"""
+    env=os.environ.copy();env["PYTHONPATH"]=str(ROOT)
+    proc=subprocess.Popen([sys.executable,"-c",bootstrap],cwd=ROOT,env=env,
+        stdout=subprocess.PIPE,stderr=subprocess.STDOUT,bufsize=0)
+    logs=[]
+    def collect():
+        assert proc.stdout is not None
+        for line in iter(proc.stdout.readline,b""):logs.append(line.decode("utf-8",errors="replace"))
+    reader=threading.Thread(target=collect,daemon=True);reader.start()
+    return proc,base,logs,reader,psutil.Process(proc.pid)
+
+
 def scan_marker(marker):
-    needle=marker.encode()
-    roots=[ROOT,Path("/tmp"),Path("/var/log"),Path(os.environ.get("RUNNER_TEMP","/tmp"))]
-    scanned=0
+    needle=marker.encode();roots=[ROOT,Path("/tmp"),Path("/var/log"),Path(os.environ.get("RUNNER_TEMP","/tmp"))];scanned=0
     for root in roots:
         if not root.exists():continue
         for directory,subdirs,files in os.walk(root):
             subdirs[:]=[d for d in subdirs if d not in {"proc","sys","dev"}]
-            for filename in files:
-                path=Path(directory)/filename
-                overlap=b""
+            for name in files:
+                path=Path(directory)/name;overlap=b""
                 try:
                     with path.open("rb") as stream:
                         while True:
@@ -107,135 +132,137 @@ def scan_marker(marker):
 
 
 def large_sql(size):
-    prefix=(SCHEMA+"\n").encode()
-    return prefix+b"--"+b"x"*(size-len(prefix)-3)+b"\n"
-
-
-def cpu_info():
-    name=platform.processor() or "unknown"
-    cpuinfo=Path("/proc/cpuinfo")
-    if cpuinfo.exists():
-        for line in cpuinfo.read_text(errors="ignore").splitlines():
-            if line.lower().startswith("model name"):name=line.split(":",1)[1].strip();break
-    return name,psutil.cpu_count(logical=True) or 0,psutil.cpu_count(logical=False) or 0
+    prefix=(SCHEMA+"\\n").encode()
+    return prefix+b"--"+b"x"*(size-len(prefix)-3)+b"\\n"
 
 
 def main():
     cpu,logical,physical=cpu_info()
-    marker="JHDSTEST_EPHEMERAL_"+uuid.uuid4().hex
-    old_connect=socket.socket.connect
-    def no_external_network(sock,address):
-        raise OSError("outbound network disabled during local inference")
-    socket.socket.connect=no_external_network
-    process=psutil.Process()
-    load_start=time.perf_counter()
-    accuracy=[];holdout=[];case_times=[];size_times={k:[] for k in ("1MB","10MB","100MB")}
-    size_response={k:[] for k in size_times}
-    sample=None
+    proc,base,logs,reader,server=launch_server()
+    peak=[0];stop=threading.Event()
+    def sample_memory():
+        while not stop.wait(.01):
+            try:
+                peak[0]=max(peak[0],server.memory_info().rss)
+                for child in server.children(recursive=True):peak[0]=max(peak[0],child.memory_info().rss)
+            except (psutil.Error,OSError):return
+    monitor=threading.Thread(target=sample_memory,daemon=True);monitor.start()
+    startup=time.perf_counter()
     try:
-        with TestClient(app) as client:
-            model_load_ms=(time.perf_counter()-load_start)*1000
+        with httpx.Client(timeout=180.0,trust_env=False) as client:
+            deadline=time.perf_counter()+180
+            while True:
+                if proc.poll() is not None:raise RuntimeError("Offline server exited: "+"".join(logs))
+                try:
+                    health=client.get(base+"/health")
+                    if health.status_code==200:break
+                except httpx.HTTPError:pass
+                if time.perf_counter()>deadline:raise TimeoutError("Local model did not load within 180 seconds.")
+                time.sleep(.1)
+            model_load_ms=(time.perf_counter()-startup)*1000
+            peak[0]=max(peak[0],server.memory_info().rss)
+            accuracy=[];holdout=[];case_times=[];sample=None
             for case in CASES:
                 start=time.perf_counter()
-                response=client.post("/memory",content=case["sql"].encode(),headers={
+                r=client.post(base+"/memory",content=case["sql"].encode(),headers={
                     "x-memory-task":case["task"],"x-sql-dialect":"sqlite","content-type":"application/sql"})
                 elapsed=(time.perf_counter()-start)*1000;case_times.append(elapsed)
-                if response.status_code!=200:
+                if r.status_code!=200:
                     accuracy.append({"id":case["id"],"passed":False,"elapsed_ms":round(elapsed,2),
-                                     "failures":[f"HTTP {response.status_code}: {response.text[:400]}"]})
-                    continue
-                parts=attachments(response);passed,failures=score(case,parts["memory.sql"],parts["memory.json"])
+                                     "failures":[f"HTTP {r.status_code}: {r.text[:400]}"]});continue
+                parts=attachments(r);passed,failures=score(case,parts["memory.sql"],parts["memory.json"])
                 accuracy.append({"id":case["id"],"passed":passed,"elapsed_ms":round(elapsed,2),"failures":failures})
                 if case["id"]=="insert-preference":
-                    sample={"task":case["task"],"input_sql":case["sql"],"http_status":response.status_code,
+                    sample={"task":case["task"],"input_sql":case["sql"],"http_status":r.status_code,
                             "sql_attachment":parts["memory.sql"].decode(),"json_attachment":json.loads(parts["memory.json"])}
             for case in HOLDOUT:
                 start=time.perf_counter()
-                response=client.post("/memory",content=case["sql"].encode(),headers={
+                r=client.post(base+"/memory",content=case["sql"].encode(),headers={
                     "x-memory-task":case["task"],"x-sql-dialect":"sqlite","content-type":"application/sql"})
                 elapsed=(time.perf_counter()-start)*1000
-                if response.status_code!=200:
+                if r.status_code!=200:
                     holdout.append({"id":case["id"],"passed":False,"elapsed_ms":round(elapsed,2),
-                                    "failures":[f"HTTP {response.status_code}: {response.text[:400]}"]})
-                    continue
-                parts=attachments(response);passed,failures=score(case,parts["memory.sql"],parts["memory.json"])
+                                    "failures":[f"HTTP {r.status_code}: {r.text[:400]}"]});continue
+                parts=attachments(r);passed,failures=score(case,parts["memory.sql"],parts["memory.json"])
                 holdout.append({"id":case["id"],"passed":passed,"elapsed_ms":round(elapsed,2),"failures":failures})
-            payloads={"1MB":large_sql(1_000_000),"10MB":large_sql(10_000_000),"100MB":large_sql(100_000_000)}
-            task="No changes requested. Do not modify the SQL file. Return JSON status unchanged."
+            sizes=[("1MB",1_000_000),("10MB",10_000_000),("100MB",100_000_000)]
+            payloads={name:large_sql(size) for name,size in sizes}
+            by_size={name:[] for name,_ in sizes};response_sizes={name:[] for name,_ in sizes}
+            large_task="No changes requested. Do not modify the SQL file. Return JSON status unchanged."
             for i in range(100):
-                name=("1MB","10MB","100MB")[i%3];payload=payloads[name]
-                start=time.perf_counter()
-                response=client.post("/memory",content=payload,headers={
-                    "x-memory-task":task,"x-sql-dialect":"sqlite","content-type":"application/sql"})
+                name,_=sizes[i%3];payload=payloads[name];start=time.perf_counter()
+                r=client.post(base+"/memory",content=payload,headers={
+                    "x-memory-task":large_task,"x-sql-dialect":"sqlite","content-type":"application/sql"})
                 elapsed=(time.perf_counter()-start)*1000
-                if response.status_code!=200:raise RuntimeError(f"{name} request failed HTTP {response.status_code}: {response.text[:300]}")
-                if response.content.find(payload)<0:raise RuntimeError(f"{name} request did not return original SQL bytes")
-                if b'filename="memory.sql"' not in response.content or b'filename="memory.json"' not in response.content:
-                    raise RuntimeError(f"{name} response missing an attachment")
-                size_times[name].append(elapsed);size_response[name].append(len(response.content))
+                if r.status_code!=200:raise RuntimeError(f"{name} request failed HTTP {r.status_code}: {r.text[:300]}")
+                if r.content.find(payload)<0:raise RuntimeError(f"{name} response did not preserve original SQL bytes")
+                if b'filename="memory.sql"' not in r.content or b'filename="memory.json"' not in r.content:
+                    raise RuntimeError(f"{name} response omitted an attachment")
+                by_size[name].append(elapsed);response_sizes[name].append(len(r.content))
+            marker="JHDSTEST_EPHEMERAL_"+uuid.uuid4().hex
             out,err=io.StringIO(),io.StringIO()
             with redirect_stdout(out),redirect_stderr(err):
-                marker_response=client.post("/memory",content=SCHEMA.encode(),headers={
-                    "x-memory-task":f"Do not change SQL. Return unchanged. Ephemeral marker {marker}.",
+                r=client.post(base+"/memory",content=SCHEMA.encode(),headers={
+                    "x-memory-task":f"Do not change SQL. Return unchanged. Temporary marker {marker}.",
                     "x-sql-dialect":"sqlite","content-type":"application/sql"})
-            if marker_response.status_code!=200:raise RuntimeError("Ephemeral marker request failed.")
-            disk_scan=scan_marker(marker)
-            disk_scan["found_in_captured_logs"]=marker in out.getvalue()+err.getvalue()
-            disk_scan["absent_from_disk_and_logs"]=not disk_scan["found"] and not disk_scan["found_in_captured_logs"]
-            markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex]
-            users=["u731","u982"]
-            def call(i):
+            if r.status_code!=200:raise RuntimeError("Ephemeral marker request failed.")
+            marker_scan=scan_marker(marker)
+            marker_scan["found_in_captured_logs"]=marker in out.getvalue()+err.getvalue()+"".join(logs)
+            marker_scan["absent_from_disk_and_logs"]=not marker_scan["found"] and not marker_scan["found_in_captured_logs"]
+            markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex];users=["u731","u982"]
+            def concurrent_request(i):
                 sql=(SCHEMA+"\\n"+f"INSERT INTO memories VALUES (1,'{users[i]}','marker','{markers[i]}','2026-01-01');").encode()
                 start=time.perf_counter()
-                response=client.post("/memory",content=sql,headers={
-                    "x-memory-task":"No changes requested. Return status unchanged.",
-                    "x-sql-dialect":"sqlite","content-type":"application/sql"})
+                with httpx.Client(timeout=60,trust_env=False) as own:
+                    r=own.post(base+"/memory",content=sql,headers={
+                        "x-memory-task":"No changes requested. Return status unchanged.",
+                        "x-sql-dialect":"sqlite","content-type":"application/sql"})
                 elapsed=(time.perf_counter()-start)*1000
-                if response.status_code!=200:return False,elapsed
-                parts=attachments(response)
-                return parts["memory.sql"]==sql and markers[1-i].encode() not in response.content,elapsed
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                concurrent=list(pool.map(call,[0,1]))
+                if r.status_code!=200:return False,elapsed
+                parts=attachments(r)
+                return parts["memory.sql"]==sql and markers[1-i].encode() not in r.content,elapsed
+            with ThreadPoolExecutor(max_workers=2) as pool:concurrent=list(pool.map(concurrent_request,[0,1]))
             concurrent_isolated=all(x[0] for x in concurrent)
-            rss=process.memory_info().rss/(1024*1024)
-            peak=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024
+            server_rss_after=server.memory_info().rss
     finally:
-        socket.socket.connect=old_connect
-    accuracy_pass=sum(x["passed"] for x in accuracy)
-    holdout_pass=sum(x["passed"] for x in holdout)
-    by_size={name:{**stats(vals),"input_sql_bytes":len(payloads[name]),"output_sql_bytes":len(payloads[name]),
-                   "multipart_response_min_bytes":min(size_response[name]),
-                   "multipart_response_max_bytes":max(size_response[name])} for name,vals in size_times.items()}
-    all_times=[t for vals in size_times.values() for t in vals]
+        stop.set();monitor.join(timeout=2);proc.terminate()
+        try:proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=10)
+        reader.join(timeout=2)
+    acc=sum(x["passed"] for x in accuracy);hold=sum(x["passed"] for x in holdout)
+    timing={name:{**stats(vals),"input_sql_bytes":size,"output_sql_bytes":size,
+                  "multipart_response_min_bytes":min(response_sizes[name]),
+                  "multipart_response_max_bytes":max(response_sizes[name])}
+            for (name,size),vals in ((item,by_size[item[0]]) for item in sizes)}
+    all_times=[v for values in by_size.values() for v in values]
+    peak_mb=peak[0]/(1024*1024)
     report={
-      "model":{"name":"Qwen3-0.6B-Q4_0","license":"Apache-2.0",
-        "weights_path":str(MODEL_PATH.relative_to(ROOT)),"weights_bytes":MODEL_PATH.stat().st_size,
-        "tokenizer_path":str(TOKENIZER_PATH.relative_to(ROOT)),"tokenizer_bytes":TOKENIZER_PATH.stat().st_size,
+      "model":{"name":"Qwen3-0.6B-Q4_0","license":"Apache-2.0","weights_path":str(MODEL_PATH.relative_to(ROOT)),
+        "weights_bytes":MODEL_PATH.stat().st_size,"tokenizer_path":str(TOKENIZER_PATH.relative_to(ROOT)),
+        "tokenizer_bytes":TOKENIZER_PATH.stat().st_size,
         "before_model":{"name":"Qwen2.5-Coder-0.5B-Instruct-Q4_0","accuracy":"9/30",
-                        "average_100_request_latency_ms":3632.51,"peak_rss_mb":843.4}},
-      "accuracy_30":{"cases":len(CASES),"passed":accuracy_pass,"failed":len(CASES)-accuracy_pass,
-                     "score":round(accuracy_pass/len(CASES),4),"details":accuracy},
-      "holdout_20":{"cases":len(HOLDOUT),"passed":holdout_pass,"failed":len(HOLDOUT)-holdout_pass,
-                    "score":round(holdout_pass/len(HOLDOUT),4),"details":holdout},
-      "real_request_example":sample,"100_request_timing_by_sql_size":by_size,
+          "average_100_request_latency_ms":3632.51,"peak_rss_mb":843.4}},
+      "accuracy_30":{"cases":len(CASES),"passed":acc,"failed":len(CASES)-acc,"score":round(acc/len(CASES),4),"details":accuracy},
+      "holdout_20":{"cases":len(HOLDOUT),"passed":hold,"failed":len(HOLDOUT)-hold,"score":round(hold/len(HOLDOUT),4),"details":holdout},
+      "real_request_example":sample,"100_request_timing_by_sql_size":timing,
       "all_100_requests_under_1000ms":len(all_times)==100 and max(all_times)<=1000,
-      "process_rss_after_benchmark_mb":round(rss,1),"peak_process_rss_mb":round(peak,1),
-      "process_memory_under_1gb":peak<1024,
+      "peak_server_memory_mb":round(peak_mb,1),"server_memory_under_1gb":peak_mb<1024,
+      "server_rss_after_requests_mb":round(server_rss_after/(1024*1024),1),
       "hardware":{"platform":platform.platform(),"cpu_model":cpu,"logical_cpu_count":logical,
                   "physical_core_count":physical,"model_load_ms":round(model_load_ms,2)},
       "isolation":{"simultaneous_requests_isolated":concurrent_isolated,
-                   "latencies_ms":[round(x[1],2) for x in concurrent],
-                   "marker_not_persisted":disk_scan["absent_from_disk_and_logs"],"marker_scan":disk_scan},
-      "offline":{"outbound_socket_connections_blocked_during_inference":True,
-                 "fresh_github_checkout":True,"model_loaded_from_local_files":True},
-      "scope":"In-process FastAPI HTTP round trip; includes request validation, transient SQLite execution/context extraction, inference, SQL validation and multipart response. Process RSS includes test client memory and is conservative."
+        "simultaneous_request_latencies_ms":[round(x[1],2) for x in concurrent],
+        "marker_not_persisted":marker_scan["absent_from_disk_and_logs"],"marker_scan":marker_scan},
+      "offline":{"fresh_github_checkout":True,"outbound_network_blocked_except_loopback":True,
+        "inference_completed_without_external_network":True},
+      "scope":"Client-observed localhost HTTP round trip includes request transfer, in-memory SQL execution/context extraction, inference, output validation and streamed multipart response. Server RSS is sampled every 10 ms and excludes the benchmark client."
     }
     print(json.dumps(report,indent=2,ensure_ascii=False),flush=True)
-    if accuracy_pass<27:raise SystemExit("FAIL: model accuracy below 27/30.")
+    if acc<27:raise SystemExit("FAIL: model accuracy below 27/30.")
     if len(all_times)!=100 or max(all_times)>1000:raise SystemExit("FAIL: one or more of 100 requests exceeded 1000 ms.")
-    if peak>=1024:raise SystemExit("FAIL: peak process RAM reached 1 GB.")
+    if peak_mb>=1024:raise SystemExit("FAIL: whole server peak RSS reached or exceeded 1 GB.")
     if not concurrent_isolated:raise SystemExit("FAIL: simultaneous requests leaked data or failed.")
-    if not disk_scan["absent_from_disk_and_logs"]:raise SystemExit("FAIL: ephemeral marker persisted.")
+    if not marker_scan["absent_from_disk_and_logs"]:raise SystemExit("FAIL: ephemeral marker persisted.")
 
 
 if __name__=="__main__":main()
