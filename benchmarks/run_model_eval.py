@@ -67,6 +67,7 @@ def main() -> None:
     input_sizes: list[int] = []
     output_sizes: list[int] = []
     response_sizes: list[int] = []
+    sample_request: dict | None = None
 
     with TestClient(app) as client:
         model_load_ms = (time.perf_counter() - model_load_started) * 1000.0
@@ -119,6 +120,14 @@ def main() -> None:
             if response.status_code != 200:
                 raise RuntimeError(f"100-request run failed with HTTP {response.status_code}: {response.text}")
             files = attachments(response)
+            if sample_request is None:
+                sample_request = {
+                    "task": timing_task,
+                    "input_sql": timing_sql.decode("utf-8"),
+                    "http_status": response.status_code,
+                    "sql_attachment": files["memory.sql"].decode("utf-8"),
+                    "json_attachment": json.loads(files["memory.json"].decode("utf-8")),
+                }
             latencies_ms.append(elapsed_ms)
             input_sizes.append(len(timing_sql) + len(timing_task.encode("utf-8")))
             output_sizes.append(len(files["memory.sql"]) + len(files["memory.json"]))
@@ -147,6 +156,7 @@ def main() -> None:
             "score": round(passed_count / len(CASES), 4),
             "details": accuracy_rows,
         },
+        "real_request_example": sample_request,
         "100_request_timing": {
             "requests": len(latencies_ms),
             "average_ms": round(statistics.mean(latencies_ms), 2),
