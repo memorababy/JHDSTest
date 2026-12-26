@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import resource
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -15,7 +14,12 @@ from .llm import LocalMemoryModel, ModelBusyError
 from .stateless import build_multipart_response, process_request
 
 logging.getLogger("uvicorn.access").disabled = True
-resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+try:
+    import resource
+
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+except (ImportError, OSError, ValueError):
+    pass
 
 
 @asynccontextmanager
