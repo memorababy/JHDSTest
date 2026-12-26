@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: bundle-offline-models-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   bundle-models:
     if: github.actor != 'github-actions[bot]'
@@ -39,6 +43,7 @@ jobs:
             --local-dir models/llm
           test "$(stat -c%s models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf)" -gt 400000000
           test "$(stat -c%s models/llm/tokenizer.json)" -gt 1000000
+          stat -c "%n %s bytes" models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf models/llm/tokenizer.json
 
       - name: Download pinned local embedding model and tokenizer
         run: |
@@ -49,6 +54,7 @@ jobs:
             --local-dir models/embeddings/bge-small-en-v1.5
           test "$(stat -c%s models/embeddings/bge-small-en-v1.5/onnx/model_quantized.onnx)" -gt 30000000
           test "$(stat -c%s models/embeddings/bge-small-en-v1.5/tokenizer.json)" -gt 500000
+          stat -c "%n %s bytes" models/embeddings/bge-small-en-v1.5/onnx/model_quantized.onnx models/embeddings/bge-small-en-v1.5/tokenizer.json
 
       - name: Track model binaries with Git LFS and commit assets
         run: |
@@ -58,4 +64,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .gitattributes models/
           git commit -m "Bundle offline Qwen and BGE model assets"
+          git fetch origin "${GITHUB_REF_NAME}"
+          git rebase "origin/${GITHUB_REF_NAME}"
           git push origin "HEAD:${GITHUB_REF_NAME}"
