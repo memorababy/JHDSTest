@@ -15,9 +15,25 @@ SCHEMA="CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, ke
 
 
 def attachments(response):
-    msg=BytesParser(policy=policy.default).parsebytes(
-        b"MIME-Version: 1.0\\r\\n"+f"Content-Type: {response.headers['content-type']}\\r\\n\\r\\n".encode("ascii")+response.content)
-    return {p.get_filename():p.get_payload(decode=True) or b"" for p in msg.iter_attachments()}
+    raw = (
+        b"MIME-Version: 1.0\\r\\n"
+        + f"Content-Type: {response.headers.get('content-type', '<missing>')}\\r\\n\\r\\n".encode("ascii")
+        + response.content
+    )
+    message = BytesParser(policy=policy.default).parsebytes(raw)
+    found = {}
+    for part in message.walk():
+        filename = part.get_filename()
+        if filename:
+            found[filename] = part.get_payload(decode=True) or b""
+    if "memory.sql" not in found or "memory.json" not in found:
+        raise RuntimeError(
+            "Multipart parser did not find both attachments. "
+            f"content-type={response.headers.get('content-type')!r}; "
+            f"body-prefix={response.content[:600]!r}; "
+            f"parsed-parts={[(p.get_content_type(), p.get_filename()) for p in message.walk()]}"
+        )
+    return found
 
 
 def sqlite_effects(sql_bytes):
