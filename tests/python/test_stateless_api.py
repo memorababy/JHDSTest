@@ -181,11 +181,20 @@ def test_in_memory_validator_executes_update_delete_and_correction() -> None:
     """)
 
 
-def test_in_memory_validator_blocks_file_access() -> None:
+def test_in_memory_validator_blocks_file_access(tmp_path) -> None:
     with pytest.raises(ValueError):
         validate_sql_in_memory(b"ATTACH DATABASE '/tmp/jhdstest-forbidden.db' AS outside;")
     with pytest.raises(ValueError):
         validate_sql_in_memory(b"SELECT load_extension('not-real');")
+    target = tmp_path / "vacuum-into-must-not-exist.sqlite"
+    statement = f"CREATE TABLE t(value TEXT); VACUUM INTO '{target}';".encode()
+    with pytest.raises(ValueError):
+        validate_sql_in_memory(statement)
+    assert not target.exists()
+    with pytest.raises(ValueError):
+        validate_sql_in_memory(b"PRAGMA journal_mode=DELETE;")
+    with pytest.raises(ValueError):
+        validate_sql_in_memory(b"CREATE VIRTUAL TABLE outside USING fts5(value);")
 
 
 def test_generated_sql_rejects_unbound_placeholders() -> None:

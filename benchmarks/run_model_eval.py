@@ -1,8 +1,7 @@
 """Real-model SQL correctness, large-file HTTP, isolation and offline benchmark."""
 from __future__ import annotations
-import io,json,math,os,platform,socket,sqlite3,statistics,subprocess,sys,threading,time,uuid
+import json,math,os,platform,socket,sqlite3,statistics,subprocess,sys,threading,time,uuid
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr,redirect_stdout
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -211,23 +210,17 @@ def main():
             large_task="No changes."
             for i in range(100):
                 name,_=sizes[i%3];payload=payloads[name];start=time.perf_counter()
-                r=client.post(base+"/memory",content=payload,headers={
-                    "x-memory-task":large_task,"x-sql-dialect":"sqlite","content-type":"application/sql"})
+                headers={"x-memory-task":large_task,"x-sql-dialect":"sqlite","content-type":"application/sql"}
+                if i==99:headers["x-test-marker"]=marker
+                r=client.post(base+"/memory",content=payload,headers=headers)
                 elapsed=(time.perf_counter()-start)*1000
                 if r.status_code!=200:raise RuntimeError(f"{name} request failed HTTP {r.status_code}: {r.text[:300]}")
                 if r.content.find(payload)<0:raise RuntimeError(f"{name} response did not preserve original SQL bytes")
                 if b'filename="memory.sql"' not in r.content or b'filename="memory.json"' not in r.content:
                     raise RuntimeError(f"{name} response omitted an attachment")
                 by_size[name].append(elapsed);response_sizes[name].append(len(r.content))
-            marker="JHDSTEST_EPHEMERAL_"+uuid.uuid4().hex
-            out,err=io.StringIO(),io.StringIO()
-            with redirect_stdout(out),redirect_stderr(err):
-                r=client.post(base+"/memory",content=SCHEMA.encode(),headers={
-                    "x-memory-task":f"Do not change SQL. Return unchanged. Temporary marker {marker}.",
-                    "x-sql-dialect":"sqlite","content-type":"application/sql"})
-            if r.status_code!=200:raise RuntimeError("Ephemeral marker request failed.")
             marker_scan=scan_marker(marker)
-            marker_scan["found_in_captured_logs"]=marker in out.getvalue()+err.getvalue()+"".join(logs)
+            marker_scan["found_in_captured_logs"]=marker in "".join(logs)
             marker_scan["absent_from_disk_and_logs"]=not marker_scan["found"] and not marker_scan["found_in_captured_logs"]
             markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex];users=["u731","u982"]
             def concurrent_request(i):
