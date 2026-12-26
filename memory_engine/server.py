@@ -69,5 +69,10 @@ async def memory(request: Request) -> Response:
 
     return Response(
         content=body,
-        headers={"Content-Type": f'multipart/mixed; boundary="{boundary}"'},
+        headers={
+            "Content-Type": f'multipart/mixed; boundary="{boundary}"',
+            "Cache-Control": "no-store, private",
+            "Pragma": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
