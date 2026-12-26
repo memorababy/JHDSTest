@@ -16,8 +16,8 @@ SCHEMA="CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, ke
 
 def attachments(response):
     raw = (
-        b"MIME-Version: 1.0\\r\\n"
-        + f"Content-Type: {response.headers.get('content-type', '<missing>')}\\r\\n\\r\\n".encode("ascii")
+        b"MIME-Version: 1.0\r\n"
+        + f"Content-Type: {response.headers.get('content-type', '<missing>')}\r\n\r\n".encode("ascii")
         + response.content
     )
     message = BytesParser(policy=policy.default).parsebytes(raw)
@@ -148,9 +148,9 @@ def scan_marker(marker):
 
 
 def large_sql(size):
-    prefix=(SCHEMA+"\\n").encode()
+    prefix=(SCHEMA+"\n").encode()
     statement_head=b"INSERT INTO memories VALUES (1,'u17','payload','"
-    statement_tail=b"','2026-01-01');\\n"
+    statement_tail=b"','2026-01-01');\n"
     value_size=size-len(prefix)-len(statement_head)-len(statement_tail)
     if value_size<1:raise ValueError("SQL test file size is too small")
     return prefix+statement_head+b"x"*value_size+statement_tail
@@ -208,7 +208,7 @@ def main():
             sizes=[("1MB",1_000_000),("10MB",10_000_000),("100MB",100_000_000)]
             payloads={name:large_sql(size) for name,size in sizes}
             by_size={name:[] for name,_ in sizes};response_sizes={name:[] for name,_ in sizes}
-            large_task="No changes requested. Do not modify the SQL file. Return JSON status unchanged."
+            large_task="No changes."
             for i in range(100):
                 name,_=sizes[i%3];payload=payloads[name];start=time.perf_counter()
                 r=client.post(base+"/memory",content=payload,headers={
@@ -231,7 +231,7 @@ def main():
             marker_scan["absent_from_disk_and_logs"]=not marker_scan["found"] and not marker_scan["found_in_captured_logs"]
             markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex];users=["u731","u982"]
             def concurrent_request(i):
-                sql=(SCHEMA+"\\n"+f"INSERT INTO memories VALUES (1,'{users[i]}','marker','{markers[i]}','2026-01-01');").encode()
+                sql=(SCHEMA+"\n"+f"INSERT INTO memories VALUES (1,'{users[i]}','marker','{markers[i]}','2026-01-01');").encode()
                 start=time.perf_counter()
                 with httpx.Client(timeout=60,trust_env=False) as own:
                     r=own.post(base+"/memory",content=sql,headers={
