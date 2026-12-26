@@ -134,6 +134,7 @@ def scan_marker(marker):
             for name in files:
                 path=Path(directory)/name;overlap=b""
                 try:
+                    if path.is_symlink() or not path.is_file():continue
                     with path.open("rb") as stream:
                         while True:
                             chunk=stream.read(1_048_576)
