@@ -14,14 +14,9 @@ dist/
 .coverage
 htmlcov/
 
-# Local configuration and memory artifacts
+# Local secrets
 .env
 .env.*
-!.env.example
-data/
-*.db
-*.db-wal
-*.db-shm
 
 # Editor / OS noise
 .DS_Store
