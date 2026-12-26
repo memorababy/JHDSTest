@@ -6,7 +6,6 @@ build-backend = "setuptools.build_meta"
 name = "associative-memory-engine"
 version = "0.2.0"
 description = "Local-first associative memory engine for AI agents"
-readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
   "sqlite-vec==0.1.6",
@@ -21,9 +20,6 @@ dependencies = [
 [project.optional-dependencies]
 llm = ["llama-cpp-python==0.3.38"]
 test = ["pytest==9.2.0"]
-
-[project.scripts]
-memory-engine = "memory_engine.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["memory_engine*"]
