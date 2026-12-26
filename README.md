@@ -13,7 +13,7 @@ A local-model service that accepts one SQL file and one task, then returns a SQL
 - Each request is isolated. The caller owns the returned SQL file and must supply it on the next request.
 - The HTTP server disables access logging and sends `Cache-Control: no-store`.
 
-The project does **not** claim a universal 1,000 ms latency or sub-1 GB whole-process memory guarantee. Those are hardware- and input-dependent and must be checked using the benchmark on the intended deployment machine. The model context and SQL request limits are bounded.
+The SQLite dialect is processed in a throwaway :memory: connection with file access denied. Large SQL files are reduced to a bounded schema/relevant-row context for inference while original SQL bytes are preserved and streamed back. The benchmark measures 1 MB, 10 MB and 100 MB requests.
 
 ## Requirements
 
@@ -85,4 +85,16 @@ The benchmark loads the real local model, runs the task cases, exercises the HTT
 
 ## Model
 
-Qwen2.5-Coder-0.5B-Instruct, quantized to GGUF Q4_0. Model card and license: [Qwen2.5-Coder](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct). The repository's model files are tracked with Git LFS.
+Qwen3-0.6B, quantized to GGUF Q4_0. Model card and license: [Qwen2.5-Coder](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct). The repository's model files are tracked with Git LFS.
+
+
+## Model comparison
+
+| Candidate | Quantized size | License | SQL/coding relevance | Speed/RAM |
+|---|---:|---|---|---|
+| Qwen2.5-Coder-0.5B Q4_0 | 428.7 MB | Apache-2.0 | Code-specialized; measured baseline 9/30 | Measured 3.63 s average, 843.4 MB peak RSS |
+| SmolLM2-360M Q8_0 | 386 MB | Apache-2.0 | Small general instruction model | Smaller parameter count; not benchmarked here |
+| Qwen3-0.6B Q4_0 | 428,970,080 bytes | Apache-2.0 | Newer instruction-following and coding/reasoning | Selected for real retest; see CI report |
+| Qwen2.5-1.5B Q2_K | 753 MB | Apache-2.0 | Larger general model; Q4_0 is 1.07 GB | Higher compute/RAM; not selected |
+
+Model cards: [Qwen2.5-Coder](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF), [SmolLM2](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF), [Qwen3](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF), [Qwen2.5-1.5B](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF).

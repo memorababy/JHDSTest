@@ -8,7 +8,7 @@ from email.parser import BytesParser
 
 import pytest
 
-from memory_engine.stateless import append_sql_without_rewriting, build_multipart_response
+from memory_engine.stateless import append_sql_without_rewriting, build_multipart_response, validate_sql_in_memory
 
 
 NOOP_SQL = [
@@ -170,3 +170,25 @@ def test_append_supports_mysql_dialect() -> None:
     addition = "INSERT INTO memories(id, value) VALUES (1, 'x') ON DUPLICATE KEY UPDATE value=VALUES(value);"
     result = append_sql_without_rewriting(b"SELECT 1;", addition, "mysql")
     assert result.endswith(addition.encode())
+
+
+def test_in_memory_validator_executes_update_delete_and_correction() -> None:
+    validate_sql_in_memory(b"""
+    CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT);
+    INSERT INTO memories VALUES(1,'u17','favorite.color','blue','2026-01-01');
+    UPDATE memories SET value='green' WHERE user_id='u17' AND key='favorite.color';
+    DELETE FROM memories WHERE user_id='u17' AND id=99;
+    """)
+
+
+def test_in_memory_validator_blocks_file_access() -> None:
+    with pytest.raises(ValueError):
+        validate_sql_in_memory(b"ATTACH DATABASE '/tmp/jhdstest-forbidden.db' AS outside;")
+    with pytest.raises(ValueError):
+        validate_sql_in_memory(b"SELECT load_extension('not-real');")
+
+
+def test_generated_sql_rejects_unbound_placeholders() -> None:
+    with pytest.raises(ValueError, match="unbound placeholders"):
+        append_sql_without_rewriting(b"CREATE TABLE memories(id INTEGER);",
+                                     "INSERT INTO memories(id) VALUES (?);","sqlite")

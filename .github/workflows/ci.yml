@@ -1,12 +1,9 @@
 name: Stateless Memory API CI
-
 on:
   pull_request:
-
 concurrency:
   group: stateless-memory-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
-
 jobs:
   tests-and-model-benchmark:
     runs-on: ubuntu-latest
@@ -16,51 +13,45 @@ jobs:
         uses: actions/checkout@v4
         with:
           lfs: true
-
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
           cache-dependency-path: requirements.txt
-
       - name: Install runtime and test dependencies for this CPU
+        run: bash scripts/install_runtime.sh
+      - name: Verify fresh clone, bundled model and no persistent SQL storage
         run: |
-          python -m pip install --upgrade pip
-          if [[ -r /proc/cpuinfo ]] && grep -qw avx2 /proc/cpuinfo; then
-            export CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_AVX512=OFF -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_OPENMP=ON"
-          else
-            export CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_AVX512=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_OPENMP=ON"
-          fi
-          export FORCE_CMAKE=1
-          export CMAKE_BUILD_PARALLEL_LEVEL=4
-          pip install -r requirements.txt
-          pip install cmake ninja scikit-build-core
-          pip install --only-binary=:all: 'numpy<3'
-          pip install --no-build-isolation --no-deps --no-binary=:all: --no-cache-dir llama-cpp-python==0.3.38
-          pip install -e . --no-deps
-
-      - name: Verify the runtime has no database or request persistence code
-        run: |
-          if grep -R -n -E "sqlite3|sqlite-vec|ingest_jobs|resume_ingest_jobs|hf_hub_download" memory_engine pyproject.toml requirements.txt; then
-            echo "Database persistence or runtime model downloading remains in the runtime."
+          set -euo pipefail
+          git rev-parse --is-inside-work-tree
+          git lfs ls-files | grep -q 'qwen3-0.6b-q4_0.gguf'
+          test "$(stat -c%s models/llm/qwen3-0.6b-q4_0.gguf)" -eq 428970080
+          test "$(stat -c%s models/llm/tokenizer.json)" -gt 10000000
+          if grep -R -n -E "sqlite-vec|ingest_jobs|resume_ingest_jobs|hf_hub_download" memory_engine pyproject.toml requirements.txt; then
+            echo "Persistent database queues or runtime model downloading remain."
             exit 1
           fi
-          test -s models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf
-          test -s models/llm/tokenizer.json
-
-      - name: Run stateless SQL transport tests
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          for path in Path("memory_engine").glob("*.py"):
+              for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "connect" and isinstance(node.func.value, ast.Name) and node.func.value.id == "sqlite3":
+                      if not node.args or not isinstance(node.args[0], ast.Constant) or node.args[0].value != ":memory:":
+                          raise SystemExit(f"Non-memory SQLite connection found in {path}:{node.lineno}")
+          PY
+          python -m memory_engine.cli --help
+      - name: Run SQL transport and file-isolation tests
         env:
           PYTHONPATH: .
         run: python -m pytest -v tests/python/
-
-      - name: Run 30 real model tasks and 100-request latency/RAM benchmark
+      - name: Run real-model accuracy, 100 size-mixed requests, isolation and offline benchmark
         env:
           PYTHONPATH: .
         run: |
           set -o pipefail
           python benchmarks/run_model_eval.py | tee model-benchmark.json
-
       - name: Upload measured model report
         if: always()
         uses: actions/upload-artifact@v4
