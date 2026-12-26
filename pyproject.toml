@@ -3,22 +3,20 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "associative-memory-engine"
-version = "0.2.0"
-description = "Local-first associative memory engine for AI agents"
+name = "stateless-memory-api"
+version = "0.3.0"
+description = "Stateless local-model SQL memory API"
 requires-python = ">=3.11"
 dependencies = [
-  "sqlite-vec==0.1.6",
-  "onnxruntime==1.32.0",
-  "tokenizers==1.0.0",
-  "numpy==2.4.6",
-  "jsonschema==4.26.0",
-  "psutil==7.2.2",
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.34,<1",
+  "llama-cpp-python==0.3.38",
+  "sqlglot>=26,<30",
+  "psutil>=7,<8",
 ]
 
 [project.optional-dependencies]
-llm = ["llama-cpp-python==0.3.38"]
-test = ["pytest==9.2.0"]
+test = ["pytest==9.2.0", "httpx>=0.27,<1"]
 
 [tool.setuptools.packages.find]
 include = ["memory_engine*"]
