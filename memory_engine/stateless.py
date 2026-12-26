@@ -63,6 +63,12 @@ def _model_context(db: sqlite3.Connection, task: str) -> str:
         if not columns:
             continue
         qcols = ['"' + col.replace('"','""') + '"' for col in columns]
+        # Truncate large text/BLOB values inside SQLite before they cross into Python memory.
+        select_values = ", ".join(
+            f"CASE WHEN typeof({col})='blob' THEN 'BLOB:' || hex(substr({col},1,48)) "
+            f"ELSE substr(CAST({col} AS TEXT),1,192) END"
+            for col in qcols
+        )
         if terms:
             where = " WHERE " + " OR ".join(
                 f"CAST({col} AS TEXT) LIKE ?" for col in qcols for _ in terms
@@ -71,10 +77,10 @@ def _model_context(db: sqlite3.Connection, task: str) -> str:
         else:
             where, params = "", []
         count = db.execute(f"SELECT COUNT(*) FROM {qname}{where}", params).fetchone()[0]
-        rows = db.execute(f"SELECT * FROM {qname}{where} LIMIT 10", params).fetchall()
+        rows = db.execute(f"SELECT {select_values} FROM {qname}{where} LIMIT 10", params).fetchall()
         sample_only = False
         if not rows and count == 0 and not terms:
-            rows = db.execute(f"SELECT * FROM {qname} LIMIT 2").fetchall()
+            rows = db.execute(f"SELECT {select_values} FROM {qname} LIMIT 2").fetchall()
             sample_only = bool(rows)
         tables.append({
             "name": name, "schema": (create_sql or "")[:1500], "columns": columns,
@@ -152,6 +158,7 @@ def process_request(original_sql: bytes, task: str, model: LocalMemoryModel,
         db=_memory_db()
         try:
             db.executescript(sql_text)
+            del sql_text
             context=_model_context(db,task.strip())
             result=model.generate(task.strip(),context,"sqlite")
             output_sql=append_sql_without_rewriting(original_sql,result["sql_append"],"sqlite")
