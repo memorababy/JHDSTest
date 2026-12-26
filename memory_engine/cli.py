@@ -20,8 +20,11 @@ def main() -> None:
     args = parser.parse_args()
 
     original = args.sql.read_bytes()
-    with LocalMemoryModel() as model:
+    model = LocalMemoryModel()
+    try:
         sql_bytes, json_bytes, _ = process_request(original, args.task, model, args.dialect)
+    finally:
+        model.close()
 
     args.sql_out.write_bytes(sql_bytes)
     args.json_out.write_bytes(json_bytes)
