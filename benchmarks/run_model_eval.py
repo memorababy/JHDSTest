@@ -1,0 +1,175 @@
+"""Run 30 real model tasks and a 100-request HTTP latency/RAM benchmark."""
+
+from __future__ import annotations
+
+import json
+import math
+import platform
+import statistics
+import time
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+
+import psutil
+from fastapi.testclient import TestClient
+
+from memory_engine.config import MODEL_PATH, TOKENIZER_PATH
+from memory_engine.server import app
+
+ROOT = Path(__file__).resolve().parents[1]
+CASES = json.loads((ROOT / "benchmarks/sql_memory_cases.json").read_text(encoding="utf-8"))
+
+
+def attachments(response) -> dict[str, bytes]:
+    content_type = response.headers["content-type"]
+    message = BytesParser(policy=policy.default).parsebytes(
+        b"MIME-Version: 1.0\r\n"
+        + f"Content-Type: {content_type}\r\n\r\n".encode("ascii")
+        + response.content
+    )
+    return {
+        part.get_filename(): part.get_payload(decode=True) or b""
+        for part in message.iter_attachments()
+    }
+
+
+def score_case(case: dict, sql_out: bytes, json_out: bytes) -> tuple[bool, list[str]]:
+    failures: list[str] = []
+    if case.get("expect_unchanged") and sql_out != case["sql"].encode("utf-8"):
+        failures.append("SQL was not passed through byte-for-byte")
+    if not case.get("expect_unchanged"):
+        if not sql_out.startswith(case["sql"].encode("utf-8")):
+            failures.append("original SQL prefix was rewritten")
+        sql_text = sql_out.decode("utf-8").lower()
+        for fragment in case.get("expected_sql_contains", []):
+            if fragment.lower() not in sql_text:
+                failures.append(f"missing SQL fragment: {fragment}")
+    json_text = json_out.decode("utf-8").lower()
+    for fragment in case.get("expected_json_contains", []):
+        if fragment.lower() not in json_text:
+            failures.append(f"missing JSON fragment: {fragment}")
+    return not failures, failures
+
+
+def percentile(values: list[float], p: float) -> float:
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(p * len(ordered)) - 1)]
+
+
+def main() -> None:
+    process = psutil.Process()
+    model_load_started = time.perf_counter()
+    accuracy_rows = []
+    latencies_ms: list[float] = []
+    input_sizes: list[int] = []
+    output_sizes: list[int] = []
+    response_sizes: list[int] = []
+
+    with TestClient(app) as client:
+        model_load_ms = (time.perf_counter() - model_load_started) * 1000.0
+
+        for case in CASES:
+            started = time.perf_counter()
+            response = client.post(
+                "/memory",
+                content=case["sql"].encode("utf-8"),
+                headers={
+                    "x-memory-task": case["task"],
+                    "x-sql-dialect": case.get("dialect", "sqlite"),
+                    "content-type": "application/sql",
+                },
+            )
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            if response.status_code != 200:
+                accuracy_rows.append({
+                    "id": case["id"],
+                    "passed": False,
+                    "elapsed_ms": round(elapsed_ms, 2),
+                    "error": response.text,
+                })
+                continue
+            files = attachments(response)
+            passed, failures = score_case(case, files["memory.sql"], files["memory.json"])
+            accuracy_rows.append({
+                "id": case["id"],
+                "passed": passed,
+                "elapsed_ms": round(elapsed_ms, 2),
+                "failures": failures,
+            })
+
+        timing_case = CASES[2]
+        timing_sql = timing_case["sql"].encode("utf-8")
+        timing_task = timing_case["task"]
+        for _ in range(100):
+            started = time.perf_counter()
+            response = client.post(
+                "/memory",
+                content=timing_sql,
+                headers={
+                    "x-memory-task": timing_task,
+                    "x-sql-dialect": timing_case.get("dialect", "sqlite"),
+                    "content-type": "application/sql",
+                },
+            )
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            if response.status_code != 200:
+                raise RuntimeError(f"100-request run failed with HTTP {response.status_code}: {response.text}")
+            files = attachments(response)
+            latencies_ms.append(elapsed_ms)
+            input_sizes.append(len(timing_sql) + len(timing_task.encode("utf-8")))
+            output_sizes.append(len(files["memory.sql"]) + len(files["memory.json"]))
+            response_sizes.append(len(response.content))
+
+        rss_mb = process.memory_info().rss / (1024 * 1024)
+        memory_total_mb = psutil.virtual_memory().total / (1024 * 1024)
+
+    passed_count = sum(row["passed"] for row in accuracy_rows)
+    report = {
+        "model": {
+            "name": "Qwen2.5-Coder-0.5B-Instruct-Q4_0",
+            "license": "Apache-2.0",
+            "weights_path": str(MODEL_PATH.relative_to(ROOT)),
+            "weights_bytes": MODEL_PATH.stat().st_size,
+            "tokenizer_path": str(TOKENIZER_PATH.relative_to(ROOT)),
+            "tokenizer_bytes": TOKENIZER_PATH.stat().st_size,
+            "baseline_before_change": None,
+            "baseline_note": "No valid pre-change accuracy score exists: the previous LFM model was configured for runtime download and was never bundled or evaluated offline.",
+        },
+        "accuracy": {
+            "cases": len(CASES),
+            "passed": passed_count,
+            "failed": len(CASES) - passed_count,
+            "score": round(passed_count / len(CASES), 4),
+            "details": accuracy_rows,
+        },
+        "100_request_timing": {
+            "requests": len(latencies_ms),
+            "average_ms": round(statistics.mean(latencies_ms), 2),
+            "p95_ms": round(percentile(latencies_ms, 0.95), 2),
+            "slowest_ms": round(max(latencies_ms), 2),
+            "fastest_ms": round(min(latencies_ms), 2),
+            "all_under_1000ms": max(latencies_ms) <= 1000.0,
+            "input_bytes_min": min(input_sizes),
+            "input_bytes_max": max(input_sizes),
+            "output_files_bytes_min": min(output_sizes),
+            "output_files_bytes_max": max(output_sizes),
+            "multipart_response_bytes_min": min(response_sizes),
+            "multipart_response_bytes_max": max(response_sizes),
+        },
+        "hardware": {
+            "platform": platform.platform(),
+            "processor": platform.processor() or "not reported by runner",
+            "logical_cpu_count": psutil.cpu_count(logical=True),
+            "physical_cpu_count": psutil.cpu_count(logical=False),
+            "system_ram_mb": round(memory_total_mb, 1),
+            "process_rss_mb_after_benchmark": round(rss_mb, 1),
+            "model_load_ms": round(model_load_ms, 2),
+        },
+        "scope": "In-process HTTP via FastAPI TestClient; includes request handling, model inference, SQL/JSON serialization and multipart response creation, but excludes external network transit.",
+    }
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
