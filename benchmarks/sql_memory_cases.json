@@ -6,7 +6,8 @@
     "expect_unchanged": true,
     "expected_json_contains": [
       "unchanged"
-    ]
+    ],
+    "expected_rows": []
   },
   {
     "id": "noop-comments",
@@ -15,7 +16,8 @@
     "expect_unchanged": true,
     "expected_json_contains": [
       "unchanged"
-    ]
+    ],
+    "expected_rows": []
   },
   {
     "id": "insert-preference",
@@ -30,6 +32,13 @@
     ],
     "expected_json_contains": [
       "dark mode"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "preference.theme",
+        "dark mode"
+      ]
     ]
   },
   {
@@ -43,12 +52,19 @@
     ],
     "expected_json_contains": [
       "dark"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "preference.theme",
+        "dark"
+      ]
     ]
   },
   {
     "id": "delete-forgotten",
     "task": "Forget the memory with id 4 for user u17. Append a deletion scoped to that user and id. Report deletion in JSON.",
-    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (4,'u17','old.note','forget me','2026-01-01');",
     "expected_sql_contains": [
       "delete",
       "memories",
@@ -57,7 +73,8 @@
     ],
     "expected_json_contains": [
       "delete"
-    ]
+    ],
+    "expected_rows": []
   },
   {
     "id": "retrieve-exact",
@@ -66,6 +83,13 @@
     "expect_unchanged": true,
     "expected_json_contains": [
       "dark"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "preference.theme",
+        "dark"
+      ]
     ]
   },
   {
@@ -75,6 +99,13 @@
     "expect_unchanged": true,
     "expected_json_contains": [
       "dark"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "preference.theme",
+        "dark"
+      ]
     ]
   },
   {
@@ -85,6 +116,18 @@
     "expected_json_contains": [
       "milo",
       "oslo"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "city",
+        "Oslo"
+      ],
+      [
+        "u17",
+        "pet",
+        "Milo"
+      ]
     ]
   },
   {
@@ -94,6 +137,18 @@
     "expect_unchanged": true,
     "expected_json_contains": [
       "oslo"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "city",
+        "Paris"
+      ],
+      [
+        "u17",
+        "city",
+        "Oslo"
+      ]
     ]
   },
   {
@@ -109,6 +164,13 @@
     ],
     "expected_json_contains": [
       "milo"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "pet",
+        "Milo"
+      ]
     ]
   },
   {
@@ -124,6 +186,13 @@
     ],
     "expected_json_contains": [
       "acme robotics"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "employer",
+        "Acme Robotics"
+      ]
     ]
   },
   {
@@ -139,6 +208,13 @@
     ],
     "expected_json_contains": [
       "singapore"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "city",
+        "Singapore"
+      ]
     ]
   },
   {
@@ -155,6 +231,13 @@
     "expected_json_contains": [
       "dentist",
       "2026-12-30"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "appointment",
+        "dentist 2026-12-30"
+      ]
     ]
   },
   {
@@ -170,6 +253,13 @@
     ],
     "expected_json_contains": [
       "nori"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "pet.cat",
+        "Nori"
+      ]
     ]
   },
   {
@@ -179,6 +269,18 @@
     "expect_unchanged": true,
     "expected_json_contains": [
       "singapore"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "city",
+        "Singapore"
+      ],
+      [
+        "u99",
+        "city",
+        "London"
+      ]
     ]
   },
   {
@@ -194,12 +296,19 @@
     ],
     "expected_json_contains": [
       "compact"
+    ],
+    "expected_rows": [
+      [
+        "u99",
+        "preference.layout",
+        "compact"
+      ]
     ]
   },
   {
     "id": "update-contact",
     "task": "Update user u17's contact email to sara@example.com. Append an update for key contact.email.",
-    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','contact.email','old@example.com','2026-01-01');",
     "expected_sql_contains": [
       "update",
       "memories",
@@ -209,6 +318,13 @@
     ],
     "expected_json_contains": [
       "sara@example.com"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "contact.email",
+        "sara@example.com"
+      ]
     ]
   },
   {
@@ -218,6 +334,18 @@
     "expect_unchanged": true,
     "expected_json_contains": [
       "newco"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "employer",
+        "OldCo"
+      ],
+      [
+        "u17",
+        "employer",
+        "NewCo"
+      ]
     ]
   },
   {
@@ -232,6 +360,18 @@
     "expected_json_contains": [
       "blue",
       "ramen"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "favorite.color",
+        "blue"
+      ],
+      [
+        "u17",
+        "favorite.food",
+        "ramen"
+      ]
     ]
   },
   {
@@ -244,6 +384,15 @@
       "source"
     ],
     "expected_json_contains": [
+      "source"
+    ],
+    "expected_rows": [],
+    "expected_columns": [
+      "id",
+      "user_id",
+      "key",
+      "value",
+      "updated_at",
       "source"
     ]
   },
@@ -259,12 +408,17 @@
     ],
     "expected_json_contains": [
       "index"
+    ],
+    "expected_rows": [],
+    "expected_index_columns": [
+      "user_id",
+      "key"
     ]
   },
   {
     "id": "delete-duplicate",
     "task": "For user u17, remove duplicate rows with the same key and value while preserving the lowest id. Append a SQL deletion statement.",
-    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','interest','robotics','2026-01-01');\nINSERT INTO memories VALUES (2,'u17','interest','robotics','2026-01-02');\nINSERT INTO memories VALUES (3,'u17','city','Singapore','2026-01-03');",
     "expected_sql_contains": [
       "delete",
       "memories",
@@ -272,21 +426,40 @@
     ],
     "expected_json_contains": [
       "duplicate"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "interest",
+        "robotics"
+      ],
+      [
+        "u17",
+        "city",
+        "Singapore"
+      ]
     ]
   },
   {
-    "id": "insert-tag",
-    "task": "Remember that user u17 is interested in robotics. Store key interest and value robotics.",
-    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "id": "correct-memory",
+    "task": "Correct the existing favorite.color memory for user u17 from blue to green. Append an UPDATE scoped to user_id and key, and return the corrected value in JSON.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','favorite.color','blue','2026-01-01');",
     "expected_sql_contains": [
-      "insert",
+      "update",
       "memories",
       "u17",
-      "interest",
-      "robotics"
+      "favorite.color",
+      "green"
     ],
     "expected_json_contains": [
-      "robotics"
+      "green"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "favorite.color",
+        "green"
+      ]
     ]
   },
   {
@@ -302,6 +475,13 @@
     ],
     "expected_json_contains": [
       "project atlas"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "project",
+        "Project Atlas"
+      ]
     ]
   },
   {
@@ -311,6 +491,13 @@
     "expect_unchanged": true,
     "expected_json_contains": [
       "2026-12-30"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "appointment",
+        "dentist 2026-12-30"
+      ]
     ]
   },
   {
@@ -321,6 +508,18 @@
     "expected_json_contains": [
       "city",
       "pet"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "city",
+        "Singapore"
+      ],
+      [
+        "u17",
+        "pet",
+        "Milo"
+      ]
     ]
   },
   {
@@ -330,7 +529,8 @@
     "expect_unchanged": true,
     "expected_json_contains": [
       "unavailable"
-    ]
+    ],
+    "expected_rows": []
   },
   {
     "id": "query-count",
@@ -339,6 +539,23 @@
     "expect_unchanged": true,
     "expected_json_contains": [
       "2"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "city",
+        "Singapore"
+      ],
+      [
+        "u17",
+        "pet",
+        "Milo"
+      ],
+      [
+        "u99",
+        "city",
+        "London"
+      ]
     ]
   },
   {
@@ -355,6 +572,13 @@
     "expected_json_contains": [
       "acme",
       "2026-12-01"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "job.started",
+        "2026-12-01 at Acme"
+      ]
     ]
   },
   {
@@ -364,6 +588,13 @@
     "expect_unchanged": true,
     "expected_json_contains": [
       "unchanged"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "note",
+        "keep  spaces"
+      ]
     ]
   }
 ]
