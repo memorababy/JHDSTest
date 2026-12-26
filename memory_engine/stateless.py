@@ -29,8 +29,18 @@ def append_sql_without_rewriting(original_sql: bytes, sql_append: str, dialect: 
         raise ValueError("The model produced SQL that does not parse in the requested dialect.") from exc
     if not statements or any(statement is None for statement in statements):
         raise ValueError("The model did not produce a complete SQL statement.")
-    if any(isinstance(statement, exp.Command) for statement in statements):
-        raise ValueError("The model produced an unrecognized SQL command.")
+    allowed_statements = (
+        exp.Select,
+        exp.Insert,
+        exp.Update,
+        exp.Delete,
+        exp.Create,
+        exp.Alter,
+        exp.Drop,
+        exp.Merge,
+    )
+    if any(not isinstance(statement, allowed_statements) for statement in statements):
+        raise ValueError("The model produced an unsupported or unrecognized SQL statement.")
     if any(isinstance(statement, exp.Update) and not statement.expressions for statement in statements):
         raise ValueError("The model produced an UPDATE without assignments.")
 
