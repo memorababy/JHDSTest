@@ -38,12 +38,14 @@ EMBEDDING_MODELS = {
 }
 
 LLM_MODEL = {
-    "name": "LFM2.5-350M-QAD-Q4_0",
-    "repo_id": "LiquidAI/LFM2.5-350M-GGUF",
-    "gguf_file": "LFM2.5-350M-QAD-Q4_0.gguf",
-    "license": "LFM Open License v1.0",
-    "n_ctx": 1536,
-    "n_batch": 256,
+    "name": "Qwen2.5-Coder-0.5B-Instruct-Q4_0",
+    "repo_id": "Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF",
+    "gguf_file": "qwen2.5-coder-0.5b-instruct-q4_0.gguf",
+    "local_path": "models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf",
+    "tokenizer_path": "models/llm/tokenizer.json",
+    "license": "Apache-2.0",
+    "n_ctx": 2048,
+    "n_batch": 128,
 }
 
 DEFAULT_EMBEDDING_BACKEND = os.environ.get("MEMORY_EMBEDDING_MODEL", "bge-small-en-v1.5")
