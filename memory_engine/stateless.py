@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import sqlite3
 import uuid
 
 import sqlglot
@@ -49,6 +50,39 @@ def append_sql_without_rewriting(original_sql: bytes, sql_append: str, dialect: 
     return original_sql + separator + addition
 
 
+def validate_sql_in_memory(sql_bytes: bytes) -> None:
+    """Execute SQLite SQL only in an isolated :memory: connection with file access denied."""
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute("PRAGMA temp_store=MEMORY")
+        connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+        connection.enable_load_extension(False)
+
+        denied_actions = {
+            sqlite3.SQLITE_ATTACH,
+            sqlite3.SQLITE_DETACH,
+            sqlite3.SQLITE_PRAGMA,
+            sqlite3.SQLITE_CREATE_VTABLE,
+            sqlite3.SQLITE_DROP_VTABLE,
+        }
+
+        def authorize(action: int, arg1: str | None, arg2: str | None, database: str | None, source: str | None) -> int:
+            if action in denied_actions:
+                return sqlite3.SQLITE_DENY
+            if action == sqlite3.SQLITE_FUNCTION and (arg2 or arg1 or "").lower() in {
+                "load_extension", "readfile", "writefile"
+            }:
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        connection.set_authorizer(authorize)
+        connection.executescript(sql_bytes.decode("utf-8"))
+    except sqlite3.Error as exc:
+        raise ValueError("The SQL request is not safely executable in an isolated in-memory SQLite database.") from exc
+    finally:
+        connection.close()
+
+
 def process_request(
     original_sql: bytes,
     task: str,
@@ -73,6 +107,8 @@ def process_request(
     request_id = uuid.uuid4().hex
     model_result = model.generate(task.strip(), sql_text, dialect)
     output_sql = append_sql_without_rewriting(original_sql, model_result["sql_append"], dialect)
+    if dialect is None or dialect.lower() in {"sqlite", "sqlite3"}:
+        validate_sql_in_memory(output_sql)
     output_json = json.dumps(
         {"request_id": request_id, "result": model_result["json_result"]},
         ensure_ascii=False,
