@@ -7,7 +7,8 @@ import json
 import uuid
 
 import sqlglot
-from sqlglot.errors import ParseError
+from sqlglot import exp
+from sqlglot.errors import ErrorLevel, ParseError
 
 from .config import MAX_SQL_BYTES, MAX_TASK_CHARS
 from .llm import LocalMemoryModel
@@ -23,11 +24,15 @@ def append_sql_without_rewriting(original_sql: bytes, sql_append: str, dialect: 
         return original_sql
 
     try:
-        statements = sqlglot.parse(sql_append, read=dialect)
+        statements = sqlglot.parse(sql_append, read=dialect, error_level=ErrorLevel.RAISE)
     except ParseError as exc:
         raise ValueError("The model produced SQL that does not parse in the requested dialect.") from exc
     if not statements or any(statement is None for statement in statements):
         raise ValueError("The model did not produce a complete SQL statement.")
+    if any(isinstance(statement, exp.Command) for statement in statements):
+        raise ValueError("The model produced an unrecognized SQL command.")
+    if any(isinstance(statement, exp.Update) and not statement.expressions for statement in statements):
+        raise ValueError("The model produced an UPDATE without assignments.")
 
     addition = sql_append.encode("utf-8")
     separator = b"" if not original_sql or original_sql.endswith((b"\n", b"\r")) else b"\n"
