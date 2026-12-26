@@ -133,7 +133,11 @@ def scan_marker(marker):
 
 def large_sql(size):
     prefix=(SCHEMA+"\\n").encode()
-    return prefix+b"--"+b"x"*(size-len(prefix)-3)+b"\\n"
+    statement_head=b"INSERT INTO memories VALUES (1,'u17','payload','"
+    statement_tail=b"','2026-01-01');\\n"
+    value_size=size-len(prefix)-len(statement_head)-len(statement_tail)
+    if value_size<1:raise ValueError("SQL test file size is too small")
+    return prefix+statement_head+b"x"*value_size+statement_tail
 
 
 def main():

@@ -45,7 +45,7 @@ def _model_context(db: sqlite3.Connection, task: str) -> str:
     db.set_authorizer(None)
     stop = {"the","that","this","with","from","what","when","where","which","return",
             "only","user","for","and","are","was","were","does","not","modify","change",
-            "please","append","store","remember"}
+            "please","append","store","remember","no","changes","requested","do","file","status","unchanged"}
     terms = []
     for word in task.split():
         term = word.strip(".,;:!?()[]{}'\"").lower()
