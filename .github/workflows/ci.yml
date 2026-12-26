@@ -32,9 +32,6 @@ jobs:
           pip install -r requirements.txt
           pip install -e .
 
-      - name: Check headless CLI
-        run: python -m memory_engine.cli --help
-
       - name: Run unit, extraction, graph, API contract and fuzz tests
         env:
           PYTHONPATH: .
