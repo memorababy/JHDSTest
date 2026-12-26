@@ -43,6 +43,7 @@ jobs:
           test "$(stat -c%s models/llm/qwen3-0.6b-q4_0.gguf)" -eq 428970080
           test "$(stat -c%s models/llm/tokenizer.json)" -gt 10000000
           echo "da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4  models/llm/qwen3-0.6b-q4_0.gguf" | sha256sum -c -
+          echo "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4  models/llm/tokenizer.json" | sha256sum -c -
           stat -c "%n %s bytes" models/llm/qwen3-0.6b-q4_0.gguf models/llm/tokenizer.json
       - name: Commit model assets with Git LFS
         if: steps.assets.outputs.present != 'true'

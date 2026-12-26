@@ -46,8 +46,10 @@ class LocalMemoryModel:
             raise FileNotFoundError("Bundled model assets are missing: "+", ".join(missing))
         try:
             from llama_cpp import Llama
+            from tokenizers import Tokenizer
         except ImportError as exc:
-            raise RuntimeError("Install the pinned llama-cpp-python runtime.") from exc
+            raise RuntimeError("Install llama-cpp-python and tokenizers from the local runtime requirements.") from exc
+        self._tokenizer = Tokenizer.from_file(str(TOKENIZER_PATH))
         self._lock=threading.Lock()
         self._llm=Llama(model_path=str(MODEL_PATH),n_ctx=MODEL_CONTEXT,n_batch=MODEL_BATCH,
             n_threads=MODEL_THREADS,n_gpu_layers=0,use_mmap=True,use_mlock=False,verbose=False)
@@ -59,8 +61,10 @@ class LocalMemoryModel:
             self._llm.reset()
             user_prompt=json.dumps({"task":task,"sql_dialect":dialect or "sqlite",
                 "sql_context":sql_context},ensure_ascii=False)
-            tokens=self._llm.tokenize((SYSTEM_PROMPT+user_prompt).encode("utf-8"),add_bos=True)
-            if len(tokens)+MODEL_MAX_TOKENS+64>MODEL_CONTEXT:
+            prompt_text=(SYSTEM_PROMPT+user_prompt).encode("utf-8")
+            local_tokens=len(self._tokenizer.encode(prompt_text.decode("utf-8")).ids)
+            llama_tokens=len(self._llm.tokenize(prompt_text,add_bos=True))
+            if max(local_tokens,llama_tokens)+MODEL_MAX_TOKENS+64>MODEL_CONTEXT:
                 raise ValueError("Task and relevant SQL context exceed the model context window.")
             response=self._llm.create_chat_completion(
                 messages=[{"role":"system","content":SYSTEM_PROMPT},{"role":"user","content":user_prompt}],
