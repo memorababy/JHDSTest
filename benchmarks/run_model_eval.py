@@ -58,8 +58,24 @@ def percentile(values: list[float], p: float) -> float:
     return ordered[max(0, math.ceil(p * len(ordered)) - 1)]
 
 
+def cpu_details() -> tuple[str, list[str]]:
+    cpu_model = platform.processor() or "not reported by runner"
+    cpu_flags: set[str] = set()
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.lower().startswith("model name") and cpu_model == "not reported by runner":
+                cpu_model = line.split(":", 1)[-1].strip()
+            if line.lower().startswith("flags"):
+                cpu_flags.update(line.split(":", 1)[-1].split())
+                break
+    selected = [flag for flag in ("avx2", "avx512f", "fma", "f16c") if flag in cpu_flags]
+    return cpu_model, selected
+
+
 def main() -> None:
     process = psutil.Process()
+    cpu_model, cpu_features = cpu_details()
     model_load_started = time.perf_counter()
     accuracy_rows = []
     latencies_ms: list[float] = []
@@ -175,7 +191,8 @@ def main() -> None:
         },
         "hardware": {
             "platform": platform.platform(),
-            "processor": platform.processor() or "not reported by runner",
+            "processor": cpu_model,
+            "cpu_features": cpu_features,
             "logical_cpu_count": psutil.cpu_count(logical=True),
             "physical_cpu_count": psutil.cpu_count(logical=False),
             "system_ram_mb": round(memory_total_mb, 1),
