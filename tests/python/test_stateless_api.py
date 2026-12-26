@@ -1,0 +1,172 @@
+"""Tests for byte-preserving SQL transport and in-memory attachments."""
+
+from __future__ import annotations
+
+import json
+from email import policy
+from email.parser import BytesParser
+
+import pytest
+
+from memory_engine.stateless import append_sql_without_rewriting, build_multipart_response
+
+
+NOOP_SQL = [
+    b"",
+    b"SELECT 1;",
+    b"-- keep this comment exactly\r\nSELECT 1;\r\n",
+    b"CREATE TABLE memories(id INTEGER PRIMARY KEY);",
+    "SELECT 'café';".encode("utf-8"),
+    b"SELECT 1;\n\n-- trailing comment",
+    b"\xef\xbb\xbfSELECT 1;",
+    b"/* keep spacing */  SELECT 1 ;  ",
+    b"INSERT INTO t VALUES ('a; b');",
+    b"CREATE TABLE x (a TEXT, b INTEGER);\r\n",
+]
+
+
+@pytest.mark.parametrize("original", NOOP_SQL)
+def test_noop_returns_exact_original_bytes(original: bytes) -> None:
+    result = append_sql_without_rewriting(original, "")
+    assert result == original
+    assert result is original
+
+
+APPEND_CASES = [
+    (b"SELECT 1;", "INSERT INTO memories(id) VALUES (1);", b"SELECT 1;\n"),
+    (b"SELECT 1;\n", "INSERT INTO memories(id) VALUES (1);", b"SELECT 1;\n"),
+    (b"", "CREATE TABLE memories(id INTEGER);", b""),
+    (b"-- header\r\n", "INSERT INTO memories(id) VALUES (1);", b"-- header\r\n"),
+    ("-- café".encode(), "INSERT INTO memories(id) VALUES (1);", "-- café\n".encode()),
+    (b"SELECT 1;\r", "INSERT INTO memories(id) VALUES (1);", b"SELECT 1;\r"),
+    (b"SELECT 1;\n\n", "INSERT INTO memories(id) VALUES (1);", b"SELECT 1;\n\n"),
+    (b"/*x*/", "UPDATE memories SET value='v' WHERE id=1;", b"/*x*/\n"),
+    (b"SELECT 'a; b';", "DELETE FROM memories WHERE id=1;", b"SELECT 'a; b';\n"),
+    (b"SELECT 1;", "CREATE INDEX idx_memories_id ON memories(id);", b"SELECT 1;\n"),
+]
+
+
+@pytest.mark.parametrize(("original", "addition", "prefix"), APPEND_CASES)
+def test_append_preserves_original_prefix(
+    original: bytes, addition: str, prefix: bytes
+) -> None:
+    result = append_sql_without_rewriting(original, addition)
+    assert result.startswith(prefix)
+    assert result[len(prefix):] == addition.encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    "invalid_sql",
+    [
+        "THIS IS NOT SQL ???",
+        "INSERT INTO",
+        "UPDATE memories SET",
+        "CREATE TABLE (",
+        "DELETE FROM WHERE id = 1",
+    ],
+)
+def test_invalid_generated_sql_is_rejected(invalid_sql: str) -> None:
+    with pytest.raises(ValueError):
+        append_sql_without_rewriting(b"SELECT 1;", invalid_sql)
+
+
+def _decode_parts(boundary: str, body: bytes) -> dict[str, bytes]:
+    message = BytesParser(policy=policy.default).parsebytes(
+        b"MIME-Version: 1.0\r\n"
+        + f'Content-Type: multipart/mixed; boundary="{boundary}"\r\n\r\n'.encode()
+        + body
+    )
+    return {
+        part.get_filename(): part.get_payload(decode=True) or b""
+        for part in message.iter_attachments()
+    }
+
+
+def test_multipart_contains_sql_and_json_attachments() -> None:
+    sql = b"-- exact\r\nSELECT 'hello';"
+    payload = b'{"status":"ok","count":1}'
+    boundary, body = build_multipart_response(sql, payload)
+    parts = _decode_parts(boundary, body)
+    assert parts == {"memory.sql": sql, "memory.json": payload}
+
+
+def test_multipart_preserves_non_ascii_sql_bytes() -> None:
+    sql = "INSERT INTO memories(value) VALUES ('東京');".encode("utf-8")
+    boundary, body = build_multipart_response(sql, b'{"ok":true}')
+    assert _decode_parts(boundary, body)["memory.sql"] == sql
+
+
+def test_multipart_uses_distinct_boundaries_per_response() -> None:
+    first_boundary, _ = build_multipart_response(b"SELECT 1;", b'{"n":1}')
+    second_boundary, _ = build_multipart_response(b"SELECT 2;", b'{"n":2}')
+    assert first_boundary != second_boundary
+
+
+def test_multipart_keeps_each_requests_attachments_separate() -> None:
+    first_sql = b"SELECT 'request-one';"
+    second_sql = b"SELECT 'request-two';"
+    first_boundary, first_body = build_multipart_response(first_sql, b'{"owner":"one"}')
+    second_boundary, second_body = build_multipart_response(second_sql, b'{"owner":"two"}')
+    first_parts = _decode_parts(first_boundary, first_body)
+    second_parts = _decode_parts(second_boundary, second_body)
+    assert first_parts["memory.sql"] == first_sql
+    assert second_parts["memory.sql"] == second_sql
+    assert b"request-two" not in first_body
+    assert b"request-one" not in second_body
+
+
+def test_json_attachment_is_valid_utf8_json() -> None:
+    payload = json.dumps({"city": "Zürich"}, ensure_ascii=False).encode("utf-8")
+    boundary, body = build_multipart_response(b"SELECT 1;", payload)
+    parts = _decode_parts(boundary, body)
+    assert json.loads(parts["memory.json"]) == {"city": "Zürich"}
+
+
+def test_multipart_has_closing_boundary() -> None:
+    boundary, body = build_multipart_response(b"", b"{}")
+    assert body.endswith(f"--{boundary}--\r\n".encode())
+
+
+def test_multipart_contains_both_attachment_filenames() -> None:
+    boundary, body = build_multipart_response(b"SELECT 1;", b"{}")
+    assert b'filename="memory.sql"' in body
+    assert b'filename="memory.json"' in body
+
+
+def test_append_rejects_non_bytes_original() -> None:
+    with pytest.raises(TypeError):
+        append_sql_without_rewriting("SELECT 1;", "")  # type: ignore[arg-type]
+
+
+def test_append_rejects_non_string_sql_addition() -> None:
+    with pytest.raises(TypeError):
+        append_sql_without_rewriting(b"SELECT 1;", None)  # type: ignore[arg-type]
+
+
+def test_noop_preserves_byte_order_mark() -> None:
+    original = b"\xef\xbb\xbf-- comment\nSELECT 1;"
+    assert append_sql_without_rewriting(original, "") == original
+
+
+def test_append_keeps_original_sql_with_trailing_spaces() -> None:
+    original = b"SELECT 1;  "
+    result = append_sql_without_rewriting(original, "INSERT INTO t VALUES (2);")
+    assert result.startswith(original + b"\n")
+
+
+def test_append_supports_multiple_statements() -> None:
+    addition = "INSERT INTO t VALUES (1); UPDATE t SET id=2 WHERE id=1;"
+    result = append_sql_without_rewriting(b"SELECT 1;", addition)
+    assert result.endswith(addition.encode())
+
+
+def test_append_supports_postgres_dialect() -> None:
+    addition = "INSERT INTO memories(id, value) VALUES (1, 'x') ON CONFLICT (id) DO NOTHING;"
+    result = append_sql_without_rewriting(b"SELECT 1;", addition, "postgres")
+    assert result.endswith(addition.encode())
+
+
+def test_append_supports_mysql_dialect() -> None:
+    addition = "INSERT INTO memories(id, value) VALUES (1, 'x') ON DUPLICATE KEY UPDATE value=VALUES(value);"
+    result = append_sql_without_rewriting(b"SELECT 1;", addition, "mysql")
+    assert result.endswith(addition.encode())
