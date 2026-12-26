@@ -73,7 +73,7 @@ def _model_context(db: sqlite3.Connection, task: str) -> str:
         count = db.execute(f"SELECT COUNT(*) FROM {qname}{where}", params).fetchone()[0]
         rows = db.execute(f"SELECT * FROM {qname}{where} LIMIT 10", params).fetchall()
         sample_only = False
-        if not rows and count == 0:
+        if not rows and count == 0 and not terms:
             rows = db.execute(f"SELECT * FROM {qname} LIMIT 2").fetchall()
             sample_only = bool(rows)
         tables.append({
@@ -85,11 +85,17 @@ def _model_context(db: sqlite3.Connection, task: str) -> str:
     payload = {"dialect":"sqlite","tables":tables,
                "note":"Bounded relevant-row sample; original SQL bytes are preserved separately."}
     encoded = json.dumps(payload,ensure_ascii=False,separators=(",",":"),default=str)
-    while len(encoded) > 7000 and any(t["rows"] for t in tables):
-        for table in reversed(tables):
-            if table["rows"]:
-                table["rows"].pop()
-                break
+    while len(encoded) > 7000:
+        removable = next((table for table in reversed(tables) if table["rows"]), None)
+        if removable is not None:
+            removable["rows"].pop()
+        elif len(tables) > 1:
+            tables.pop()
+        elif tables:
+            tables[0]["schema"] = tables[0]["schema"][:400]
+            tables[0]["indexes"] = []
+        else:
+            break
         encoded = json.dumps(payload,ensure_ascii=False,separators=(",",":"),default=str)
     return encoded
 

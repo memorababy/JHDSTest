@@ -1,27 +1,35 @@
 # Stateless SQL Memory API
 
-A local-model service that accepts one SQL file and one task, then returns a SQL file and JSON result. The service has no server-side memory database: send the returned SQL file with the next request to continue that memory.
+A local-model SQL memory service. Each request supplies its current SQL file and a task; the service returns the caller's SQL file and a JSON result. The server does not retain memory between requests. To continue a memory, the caller sends the latest returned SQL file with the next request.
 
-## Runtime contract
+## Data handling
 
-- The Qwen2.5-Coder-0.5B-Instruct Q4_0 GGUF and tokenizer are bundled in `models/llm/`.
-- Model loading happens once at server startup. Inference uses llama.cpp; there are no hosted inference APIs or runtime model downloads.
-- Request bodies, generated SQL, and JSON are held in process memory. The server does not write request data to a database, cache, temporary file, or application log.
-- Responses contain `memory.sql` and `memory.json` as attachments in one `multipart/mixed` response.
-- When no SQL change is needed, the original SQL bytes are returned unchanged.
-- New SQL is appended, parsed, and restricted to supported statement types. UPDATE, DELETE, INSERT, and DDL are appended as SQL statements; the service does not execute them.
-- Each request is isolated. The caller owns the returned SQL file and must supply it on the next request.
-- The HTTP server disables access logging and sends `Cache-Control: no-store`.
+- The HTTP server does not persist request SQL or JSON to disk, a durable database, cache, or application logs.
+- SQLite requests are processed in a throwaway `:memory:` connection. ATTACH/DETACH, PRAGMA, virtual tables, extension loading, and file functions are denied. The connection closes before the response is sent.
+- The model receives a bounded schema/relevant-row summary, not the entire SQL dump. The original SQL bytes are retained separately and returned unchanged when no change is needed.
+- New SQL is appended only. It is parsed, rejects unbound placeholders, and is executed in the same isolated in-memory SQLite connection before the response.
+- Responses stream `memory.sql` and `memory.json` as binary multipart attachments without base64 expansion or temporary files.
+- Model context is reset between requests. HTTP responses use `Cache-Control: no-store`.
+- The server loads the local model once at startup. There are no hosted inference APIs or model downloads at runtime.
 
-The SQLite dialect is processed in a throwaway :memory: connection with file access denied. Large SQL files are reduced to a bounded schema/relevant-row context for inference while original SQL bytes are preserved and streamed back. The benchmark measures 1 MB, 10 MB and 100 MB requests.
+## Model
 
-## Requirements
+**Qwen3-0.6B Q4_0**, Apache-2.0, GGUF weights: 428,970,080 bytes. The matching Qwen3 tokenizer JSON is bundled under `models/llm/`. Model source: [ggml-org/Qwen3-0.6B-GGUF](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF).
 
-- Python 3.11+
-- Git LFS
-- A C/C++ toolchain, CMake and Ninja to compile llama.cpp for the current CPU
+| Candidate | Quantized size | License | SQL/coding fit | Evidence |
+|---|---:|---|---|---|
+| Qwen2.5-Coder-0.5B-Instruct Q4_0 | 428,730,240 bytes | Apache-2.0 | Code-specialized | Measured baseline: 9/30, 3,632.51 ms average, 843.4 MB peak RSS |
+| SmolLM2-360M-Instruct Q8_0 | 386 MB | Apache-2.0 | Small general instruction model | Smaller; not benchmarked on this task |
+| Qwen3-0.6B Q4_0 | 428,970,080 bytes | Apache-2.0 | Newer instruction-following and coding/reasoning | Selected for real retest; CI publishes measured results |
+| Qwen2.5-1.5B-Instruct Q2_K | 753 MB | Apache-2.0 | Larger general model, aggressively quantized | More compute/RAM; Q4_0 weights alone exceed 1 GB |
+
+Model cards: [Qwen2.5-Coder](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF), [SmolLM2](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF), [Qwen3](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF), [Qwen2.5-1.5B](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF).
+
+The 1,000 ms and 1 GB requirements are acceptance tests, not claims. CI runs 30 fixed SQL cases plus 20 new holdout cases and 100 HTTP requests split across 1 MB, 10 MB and 100 MB SQL files.
 
 ## Fresh clone and setup
+
+Requirements: Python 3.11+, Git LFS, a C/C++ compiler, CMake and Ninja.
 
 ```bash
 git lfs install
@@ -33,27 +41,15 @@ source .venv/bin/activate
 bash scripts/install_runtime.sh
 ```
 
-The installer detects AVX2 and builds llama.cpp from source for the machine. It avoids prebuilt llama.cpp wheels that may contain unsupported CPU instructions. Setup requires package access. After setup and model checkout, inference is local and can run with outbound internet disabled:
-
-```bash
-env -u HF_TOKEN -u HUGGINGFACE_HUB_TOKEN \
-  python -c "from memory_engine.llm import LocalMemoryModel; m=LocalMemoryModel(); print('local model loaded'); m.close()"
-```
-
-For a strict offline test, disable network access at the operating-system/container level after setup; this project does not attempt any runtime downloads.
+The installer detects AVX, AVX2, FMA and F16C separately, disables AVX-512, and compiles llama.cpp from source for the current CPU. It does not use prebuilt llama.cpp wheels. Setup requires package access. After setup and model checkout, inference runs from local files; CI blocks outbound socket connections during the inference benchmark.
 
 ## CLI
 
 ```bash
-stateless-memory \
-  --sql ./current-memory.sql \
-  --task "Remember that user u17 prefers dark mode" \
-  --sql-out ./next-memory.sql \
-  --json-out ./result.json \
-  --dialect sqlite
+stateless-memory --sql ./current-memory.sql --task "Remember that user u17 prefers dark mode" --sql-out ./next-memory.sql --json-out ./result.json --dialect sqlite
 ```
 
-The CLI writes the two requested output files. The no-disk-storage guarantee applies to the HTTP server's handling of request data; the CLI deliberately writes its output files to the paths supplied by the caller.
+The CLI deliberately writes outputs to paths supplied by the caller. The no-persistence guarantee applies to HTTP request handling.
 
 ## HTTP server
 
@@ -61,18 +57,15 @@ The CLI writes the two requested output files. The no-disk-storage guarantee app
 uvicorn memory_engine.server:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
 ```
 
-Example request:
-
 ```bash
 curl --fail-with-body -X POST http://127.0.0.1:8000/memory \
   -H 'Content-Type: application/sql' \
   -H 'X-SQL-Dialect: sqlite' \
   -H 'X-Memory-Task: Remember that user u17 prefers dark mode' \
-  --data-binary @current-memory.sql \
-  --output response.multipart
+  --data-binary @current-memory.sql --output response.multipart
 ```
 
-The response is multipart and contains `memory.sql` and `memory.json`. Use a MIME-aware multipart parser to extract the parts; do not treat the entire multipart body as a SQL file.
+The multipart response contains `memory.sql` and `memory.json`; extract both with a MIME-aware parser.
 
 ## Tests and benchmark
 
@@ -81,20 +74,4 @@ python -m pytest -v tests/python/
 python benchmarks/run_model_eval.py
 ```
 
-The benchmark loads the real local model, runs the task cases, exercises the HTTP path, and reports timing and process memory for the machine where it runs. A benchmark result is valid only for its recorded model files, CPU, RAM, request sizes, and runtime build. It does not prove internet transit latency.
-
-## Model
-
-Qwen3-0.6B, quantized to GGUF Q4_0. Model card and license: [Qwen2.5-Coder](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct). The repository's model files are tracked with Git LFS.
-
-
-## Model comparison
-
-| Candidate | Quantized size | License | SQL/coding relevance | Speed/RAM |
-|---|---:|---|---|---|
-| Qwen2.5-Coder-0.5B Q4_0 | 428.7 MB | Apache-2.0 | Code-specialized; measured baseline 9/30 | Measured 3.63 s average, 843.4 MB peak RSS |
-| SmolLM2-360M Q8_0 | 386 MB | Apache-2.0 | Small general instruction model | Smaller parameter count; not benchmarked here |
-| Qwen3-0.6B Q4_0 | 428,970,080 bytes | Apache-2.0 | Newer instruction-following and coding/reasoning | Selected for real retest; see CI report |
-| Qwen2.5-1.5B Q2_K | 753 MB | Apache-2.0 | Larger general model; Q4_0 is 1.07 GB | Higher compute/RAM; not selected |
-
-Model cards: [Qwen2.5-Coder](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF), [SmolLM2](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF), [Qwen3](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF), [Qwen2.5-1.5B](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF).
+The benchmark reports SQL-state correctness, holdout accuracy, 100-request average/p95/slowest latency by size, process peak RSS, CPU model/core count, a real request/response, concurrent request isolation, and a random marker scan across the repository, temporary directories and logs.

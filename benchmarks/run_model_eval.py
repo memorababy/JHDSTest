@@ -185,13 +185,11 @@ def main():
             markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex]
             users=["u731","u982"]
             def call(i):
-                sql=(SCHEMA+"\n"+f"INSERT INTO memories VALUES (1,'{users[i]}','marker','{markers[i]}','2026-01-01');").encode()
+                sql=(SCHEMA+"\\n"+f"INSERT INTO memories VALUES (1,'{users[i]}','marker','{markers[i]}','2026-01-01');").encode()
                 start=time.perf_counter()
-                with TestClient(app) as separate_client:
-                    # TestClient lifespan shares the already-loaded app model and does not download assets.
-                    response=separate_client.post("/memory",content=sql,headers={
-                        "x-memory-task":"No changes requested. Return status unchanged.",
-                        "x-sql-dialect":"sqlite","content-type":"application/sql"})
+                response=client.post("/memory",content=sql,headers={
+                    "x-memory-task":"No changes requested. Return status unchanged.",
+                    "x-sql-dialect":"sqlite","content-type":"application/sql"})
                 elapsed=(time.perf_counter()-start)*1000
                 if response.status_code!=200:return False,elapsed
                 parts=attachments(response)
