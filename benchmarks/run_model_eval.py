@@ -6,6 +6,7 @@ import json
 import math
 import platform
 import resource
+import sqlite3
 import statistics
 import time
 from email import policy
@@ -35,6 +36,49 @@ def attachments(response) -> dict[str, bytes]:
     }
 
 
+def sqlite_effects(sql_out: bytes) -> dict:
+    connection = sqlite3.connect(":memory:")
+    try:
+        connection.execute("PRAGMA temp_store=MEMORY")
+        connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+        connection.enable_load_extension(False)
+        denied = {
+            sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH, sqlite3.SQLITE_PRAGMA,
+            sqlite3.SQLITE_CREATE_VTABLE, sqlite3.SQLITE_DROP_VTABLE,
+        }
+
+        def authorize(action, arg1, arg2, database, source):
+            if action in denied:
+                return sqlite3.SQLITE_DENY
+            if action == sqlite3.SQLITE_FUNCTION and (arg2 or arg1 or "").lower() in {
+                "load_extension", "readfile", "writefile"
+            }:
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        connection.set_authorizer(authorize)
+        connection.executescript(sql_out.decode("utf-8"))
+        rows = connection.execute(
+            "SELECT user_id, key, value FROM memories ORDER BY user_id, key, value"
+        ).fetchall()
+        connection.set_authorizer(None)
+        columns = [
+            row[1] for row in connection.execute("PRAGMA table_info('memories')").fetchall()
+        ]
+        indexes = []
+        for (index_name,) in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='memories'"
+        ).fetchall():
+            escaped = index_name.replace('"', '""')
+            index_columns = [
+                row[2] for row in connection.execute(f'PRAGMA index_info("{escaped}")').fetchall()
+            ]
+            indexes.append(index_columns)
+        return {"rows": [list(row) for row in rows], "columns": columns, "indexes": indexes}
+    finally:
+        connection.close()
+
+
 def score_case(case: dict, sql_out: bytes, json_out: bytes) -> tuple[bool, list[str]]:
     failures: list[str] = []
     if case.get("expect_unchanged") and sql_out != case["sql"].encode("utf-8"):
@@ -46,6 +90,18 @@ def score_case(case: dict, sql_out: bytes, json_out: bytes) -> tuple[bool, list[
         for fragment in case.get("expected_sql_contains", []):
             if fragment.lower() not in sql_text:
                 failures.append(f"missing SQL fragment: {fragment}")
+    try:
+        effects = sqlite_effects(sql_out)
+        if sorted(effects["rows"]) != sorted(case["expected_rows"]):
+            failures.append(f"database rows differ: expected {case['expected_rows']}, got {effects['rows']}")
+        for column in case.get("expected_columns", []):
+            if column not in effects["columns"]:
+                failures.append(f"missing database column: {column}")
+        expected_index = case.get("expected_index_columns")
+        if expected_index and expected_index not in effects["indexes"]:
+            failures.append(f"missing index over columns: {expected_index}")
+    except sqlite3.Error as exc:
+        failures.append(f"SQLite execution failed safely: {exc}")
     json_text = json_out.decode("utf-8").lower()
     for fragment in case.get("expected_json_contains", []):
         if fragment.lower() not in json_text:
