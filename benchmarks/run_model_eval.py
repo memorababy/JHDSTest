@@ -208,6 +208,7 @@ def main():
             payloads={name:large_sql(size) for name,size in sizes}
             by_size={name:[] for name,_ in sizes};response_sizes={name:[] for name,_ in sizes}
             large_task="No changes."
+            marker="JHDSTEST_EPHEMERAL_"+uuid.uuid4().hex
             for i in range(100):
                 name,_=sizes[i%3];payload=payloads[name];start=time.perf_counter()
                 headers={"x-memory-task":large_task,"x-sql-dialect":"sqlite","content-type":"application/sql"}
