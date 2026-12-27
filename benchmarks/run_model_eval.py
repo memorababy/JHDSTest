@@ -451,8 +451,9 @@ def main():
     report["inference_metrics"] = inference_metrics
     report["inference_metrics_count"] = len(inference_metrics)
     if inference_metrics:
-        for field in ("context_build_ms","context_tokens","prompt_processing_ms","system_tokens",
-                      "user_tokens","generation_ms","completion_tokens"):
+        for field in ("context_build_ms","context_tokens","rows_kept","prompt_processing_ms",
+                      "prompt_eval_ms","prompt_tokenize_ms","system_tokens","user_tokens",
+                      "generation_ms","completion_tokens"):
             values = [item[field] for item in inference_metrics if isinstance(item.get(field),(int,float))]
             if values: report.setdefault("inference_metric_means",{})[field] = round(statistics.mean(values),3)
         report["finish_reason_counts"] = {

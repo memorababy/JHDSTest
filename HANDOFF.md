@@ -1,29 +1,29 @@
 # Handoff
 
-## Latest CI and status
+## Latest completed CI
 
 - PR #2 remains open and unmerged.
-- Starting point: `b1adadb24b5cea396325d69c161b8d974b6a4708`.
-- CI [52168951936](https://github.com/memorababy/JHDSTest/actions/runs/52168951936) passed all 58 Python tests but failed the previous keyword-guessing fake model at `list-keys`. It did not reach real-model benchmark.
-- Earlier model comparison on `ddad612`: Qwen2.5-Coder at 15/30 main, 10/20 holdout, 839.7 MB peak RAM and 3.18–3.57s average HTTP latency at 2 threads; Qwen3 at 9/30, 8/20, 983.2 MB. Neither met targets.
-- Qwen2.5-Coder GGUF is not currently in repository LFS; the only bundled LFS asset is Qwen3. The candidate model binary was fetched inside the prior comparison job only. The repository connector cannot upload an LFS object. Do not switch the offline default to an absent model file or claim Qwen2.5 is bundled. It needs an LFS upload before default selection.
+- Commit `119f7c086cc7286e507e3428311195c93f2be232` workflow [52185085663](https://github.com/memorababy/JHDSTest/actions/runs/52185085663) failed in the fresh-clone/static verification step before tests. The root cause was an invalid multiline Python string in the newly expanded system prompt. Runtime install succeeded. No fake-model or real-model result was produced by that run.
+- The previous completed model comparison on `ddad612`: Qwen2.5-Coder at 2 threads scored 15/30 main and 10/20 holdout, 48/100 timed requests correct, peak RSS 839.7 MB; Qwen3 scored 9/30, 8/20, peak RSS 983.2 MB. Qwen2.5-Coder average HTTP latency was 3.18–3.57 seconds by SQL size. Neither candidate met acceptance.
+- Qwen3 is still the current bundled default at this point. The Qwen2.5-Coder GGUF was not yet in LFS. A bundling workflow update is prepared to download the pinned Qwen2.5-Coder GGUF and commit it to LFS on the next push. Switch the default only after that bot commit is present and verified in a fresh clone.
 
-## Changes from b1adadb
+## Fixes prepared after 119f7c0
 
-1. Replaced keyword-guessing fake-model evaluator with the user's explicit per-case oracle actions, including all 30 main, 20 holdout and 100 mixed-size requests.
-2. Candidate retrieval now filters explicit user IDs in SQLite SQL before LIMIT 512, rather than selecting the newest 512 globally then filtering in Python. Added a regression test with 600 newer distractor rows and an older target row.
-3. Cache now retains only the fixed ChatML system prefix. After generation, request-specific KV tokens are removed and stale token IDs zeroed; next prompt can reuse the prefix.
-4. Prompt tokenization and prompt evaluation are measured separately from token generation. Metrics include rows_kept, finish_reason and completion_tokens.
-5. Generation cap reduced to 128. finish_reason=length is treated as truncation, not a valid answer.
-6. Added generic short examples to the system prompt and operation-type accuracy reporting.
-7. Updated Colab fine-tuning base model to Qwen2.5-Coder-0.5B-Instruct. Fine-tuning is still experimental.
+1. Replaced the previous keyword-guessing fake evaluator with the exact oracle-backed file supplied by the user. It maps each of the 30 main and 20 holdout cases by case ID, and drives the 100 mixed-size requests through production `process_request`.
+2. Retrieval now filters explicit user IDs in SQL before applying `LIMIT 512`; a regression test inserts 600 newer rows for other users and ensures the older target row is still returned.
+3. Fixed the invalid system-prompt literal using a multiline Python string.
+4. Retain only the fixed ChatML system prefix in the KV cache; remove request-specific KV tokens and zero stale token IDs after each call. Added unit tests for both normal trim and incomplete-prefix cleanup.
+5. Measure prompt tokenization and prompt evaluation separately from generation. Log rows kept, prompt metrics, generation metrics, completion tokens and finish reason.
+6. Reduce generation cap to 128 and reject `finish_reason=length` as truncation.
+7. Add short generic examples and an A/B prompt-example ablation script, toggling examples without changing the cases or model. CI runs it after the deterministic fake gate.
+8. Report main/holdout and per-operation accuracy in the real-model report.
+9. Update the model-bundling workflow to fetch the pinned Qwen2.5-Coder Q4_0 GGUF and commit it to Git LFS. The current config remains Qwen3 until the LFS object is committed.
 
-## Required validation and next work
+## Next steps
 
-- CI must pass the exact oracle fake run: 30/30, 20/20, 100/100. The fake runner stubs only the model; it exercises production process_request and SQL compilation/execution.
-- Then run real Qwen3 acceptance and report main/holdout, per-operation accuracy, 100-request correctness, latency and peak RAM.
-- Test prompt-cache reuse by confirming system prefix tokens are retained while no user/task/SQL tokens remain in KV state after each call. Verify two consecutive distinct requests.
-- Compare 128-token cut-off counts, prompt processing vs generation timings, and example-prompt effect. Keep finish_reason counts in reports.
-- Acceptance remains unchanged: >=27/30 main, >=18/20 holdout, 100/100 under 1,000 ms, RAM <1 GB, fresh-clone offline, zero leaks/persistence.
-- Qwen2.5-Coder remains preferred candidate based on measured relative accuracy/RAM, but cannot become default until the actual GGUF is uploaded to LFS and offline fresh-clone checks pass.
+- Push the fixes after the failed CI run is complete; then verify the oracle gate prints 30/30, 20/20 and 100/100.
+- Run the prompt-example ablation and full real-model benchmark; report per-operation accuracy, main and holdout scores, 100-request correctness, latency, peak RAM, finish-reason counts, prompt/generation timings, offline and isolation.
+- Wait for the model-bundling workflow's bot commit. Verify the Qwen2.5-Coder LFS pointer and binary size/hash on a fresh clone, then switch `MODEL_PATH` and CI checks to Qwen2.5-Coder.
+- Re-run full CI after switching the default. Do not claim acceptance unless all targets pass.
+- Targets remain unchanged: >=27/30 main, >=18/20 holdout, 100/100 requests <=1,000 ms, peak RAM <1 GB, fresh-clone offline inference, and zero data leaks/persistence.
 - Keep PR #2 open; do not merge.

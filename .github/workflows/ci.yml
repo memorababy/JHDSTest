@@ -48,9 +48,15 @@ jobs:
           PYTHONPATH: .
         run: python -m pytest -v tests/python/
       - name: Run deterministic fake-model acceptance across 50 cases and 100 requests
+        id: fake_acceptance
         env:
           PYTHONPATH: .
         run: python benchmarks/run_fake_model_eval.py
+      - name: Measure the effect of generic prompt examples
+        if: steps.fake_acceptance.outcome == 'success'
+        env:
+          PYTHONPATH: .
+        run: python benchmarks/compare_prompt_examples.py | tee prompt-example-ablation.json
       - name: Run real-model accuracy, 100 size-mixed requests, isolation and offline benchmark
         env:
           PYTHONPATH: .
@@ -76,4 +82,5 @@ jobs:
           path: |
             model-benchmark.json
             model-comparison.json
+            prompt-example-ablation.json
           if-no-files-found: ignore

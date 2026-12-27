@@ -411,3 +411,70 @@ def test_model_context_filters_user_in_sql_before_row_limit():
         }]
     finally:
         db.close()
+
+
+def test_fixed_prefix_cache_evicts_all_request_specific_tokens():
+    import numpy as np
+    from memory_engine.llm import _retain_system_prefix
+
+    class Context:
+        def __init__(self): self.removed = None
+        def kv_cache_seq_rm(self, sequence, start, end):
+            self.removed = (sequence, start, end)
+            return True
+
+    class FakeLlama:
+        def __init__(self):
+            self.n_tokens = 7
+            self.input_ids = np.arange(12, dtype=np.int32)
+            self._requires_eval = False
+            self._ctx = Context()
+            self.reset_called = False
+        def reset(self):
+            self.reset_called = True
+            self.n_tokens = 0
+
+    llm = FakeLlama()
+    _retain_system_prefix(llm, 3)
+    assert llm._ctx.removed == (-1, 3, -1)
+    assert llm.n_tokens == 3
+    assert llm._requires_eval is True
+    assert list(llm.input_ids[:3]) == [0, 1, 2]
+    assert not np.any(llm.input_ids[3:])
+    assert not llm.reset_called
+
+
+def test_prefix_cache_fallback_clears_incomplete_prompt_state():
+    import numpy as np
+    from memory_engine.llm import _retain_system_prefix
+
+    class Context:
+        def __init__(self): self.removed = None
+        def kv_cache_seq_rm(self, sequence, start, end):
+            self.removed = (sequence, start, end)
+            return True
+
+    class FakeLlama:
+        def __init__(self):
+            self.n_tokens = 1
+            self.input_ids = np.arange(8, dtype=np.int32)
+            self._ctx = Context()
+            self.reset_called = False
+        def reset(self):
+            self.reset_called = True
+            self.n_tokens = 0
+
+    llm = FakeLlama()
+    _retain_system_prefix(llm, 3)
+    assert llm._ctx.removed == (-1, 0, -1)
+    assert llm.reset_called
+    assert not np.any(llm.input_ids)
+
+
+def test_prompt_examples_and_128_token_generation_budget():
+    from memory_engine.config import MODEL_MAX_TOKENS
+    from memory_engine.llm import SYSTEM_PROMPT, SYSTEM_PROMPT_NO_EXAMPLES
+
+    assert MODEL_MAX_TOKENS == 128
+    assert "list(user_id,field=" in SYSTEM_PROMPT
+    assert "Examples:" not in SYSTEM_PROMPT_NO_EXAMPLES
