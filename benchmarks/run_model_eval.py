@@ -177,7 +177,7 @@ raise SystemExit(1)
 def main():
     cpu,logical,physical=cpu_info()
     proc,base,logs,reader,server=launch_server()
-    peak=[0];stop=threading.Event()
+    peak=[0];stop=threading.Event(); offline_inference_ok=False
     def sample_memory():
         while not stop.wait(.01):
             try:
@@ -288,6 +288,7 @@ def main():
             concurrent_http_errors=sum(x["http_error"] is not None for x in concurrent)
             concurrent_isolated=concurrent_wrong_edits==0 and concurrent_data_leaks==0 and concurrent_http_errors==0
             server_rss_after=server.memory_info().rss
+            offline_inference_ok = proc.poll() is None and len(accuracy)==len(CASES) and len(holdout)==len(HOLDOUT) and all(not any(f.startswith("HTTP ") for f in x.get("failures", [])) for x in accuracy+holdout)
     finally:
         stop.set();monitor.join(timeout=2);proc.terminate()
         try:proc.wait(timeout=10)
@@ -302,9 +303,7 @@ def main():
     peak_mb=peak[0]/(1024*1024)
     report={
       "model":{"name":MODEL_PATH.stem,"license":"model-card declared; see candidate source","weights_path":str(MODEL_PATH),
-        "weights_bytes":MODEL_PATH.stat().st_size,"tokenizer_source":"embedded in GGUF; llama.cpp native tokenizer",
-        "before_model":{"name":"Qwen2.5-Coder-0.5B-Instruct-Q4_0","accuracy":"9/30",
-          "average_100_request_latency_ms":3632.51,"peak_rss_mb":843.4}},
+        "weights_bytes":MODEL_PATH.stat().st_size,"tokenizer_source":"embedded in GGUF; llama.cpp native tokenizer"},
       "accuracy_30":{"cases":len(CASES),"passed":acc,"failed":len(CASES)-acc,"score":round(acc/len(CASES),4),"details":accuracy},
       "holdout_20":{"cases":len(HOLDOUT),"passed":hold,"failed":len(HOLDOUT)-hold,"score":round(hold/len(HOLDOUT),4),"details":holdout},
       "real_request_example":sample,"100_request_timing_by_sql_size":timing,
@@ -319,7 +318,7 @@ def main():
         "marker_not_persisted":marker_scan["absent_from_disk_and_logs"],"marker_scan":marker_scan},
       "offline":{"fresh_github_checkout":subprocess.run(["git","rev-parse","--is-inside-work-tree"],cwd=ROOT,capture_output=True,text=True).returncode==0 and not subprocess.run(["git","status","--porcelain","--untracked-files=no"],cwd=ROOT,capture_output=True,text=True).stdout.strip() and (ROOT/"models/llm/qwen3-0.6b-q4_0.gguf").is_file(),
         "outbound_network_blocked_except_loopback":offline_network_probe(),
-        "inference_completed_without_external_network":len(accuracy)==len(CASES) and len(holdout)==len(HOLDOUT) and proc.poll() is None and all(not any(f.startswith("HTTP ") for f in x.get("failures", [])) for x in accuracy+holdout)},
+        "inference_completed_without_external_network":offline_inference_ok},
       "scope":"Client-observed localhost HTTP round trip includes request transfer, in-memory SQL execution/context extraction, inference, output validation and streamed multipart response. Server RSS is sampled every 10 ms and excludes the benchmark client."
     }
     print(json.dumps(report,indent=2,ensure_ascii=False),flush=True)

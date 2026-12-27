@@ -277,7 +277,8 @@ def process_request(original_sql: bytes, task: str, model: LocalMemoryModel,
     else:
         if len(original_sql)>MAX_NON_SQLITE_CONTEXT_BYTES:
             raise ValueError("Large-file context extraction currently requires SQLite dialect.")
-        result=model.generate(task.strip(),sql_text,dialect)
+        context=json.dumps({"dialect":dialect,"sql_text":sql_text[:2400]},ensure_ascii=False,separators=(",",":"))
+        result=model.generate(task.strip(),context,dialect)
         addition=build_sql_from_actions(result["actions"],dialect)
         output_sql=append_sql_without_rewriting(original_sql,addition,dialect)
     output_json=json.dumps({"request_id":request_id,"result":result["json_result"]},
