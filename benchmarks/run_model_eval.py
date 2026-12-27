@@ -249,21 +249,30 @@ def main():
                     task=f"Read the seed value for user {user} and return it in JSON without changing SQL.{task_marker}"
                     expected=[[user,"seed",seed]]; expected_json=seed
                 workload.append((name,payload,task,expected,expected_json))
-            for name,payload,task,expected,expected_json in workload:
+            timed_results=[]
+            for request_index,(name,payload,task,expected,expected_json) in enumerate(workload):
                 start=time.perf_counter()
                 r=client.post(base+"/memory",content=payload,headers={"x-memory-task":task,"x-sql-dialect":"sqlite","content-type":"application/sql"})
                 elapsed=(time.perf_counter()-start)*1000
-                if r.status_code!=200: raise RuntimeError(f"{name} mixed-task request failed HTTP {r.status_code}: {r.text[:300]}")
-                parts=attachments(r)
-                if parts["memory.sql"]!=payload and not parts["memory.sql"].startswith(payload):
-                    raise RuntimeError(f"{name} response rewrote the original SQL bytes")
-                effect=sqlite_effects(parts["memory.sql"])
-                if sorted(effect["rows"])!=sorted(expected):
-                    raise RuntimeError(f"{name} mixed task returned wrong database rows: {effect['rows']!r}")
-                result=json.dumps(json.loads(parts["memory.json"]).get("result",{}),ensure_ascii=False).lower()
-                if expected_json.lower() not in result:
-                    raise RuntimeError(f"{name} mixed task returned wrong JSON answer; expected {expected_json!r}")
                 by_size[name].append(elapsed);response_sizes[name].append(len(r.content))
+                failures=[]
+                if r.status_code!=200:
+                    failures.append(f"HTTP {r.status_code}: {r.text[:300]}")
+                else:
+                    try:
+                        parts=attachments(r)
+                        if not parts["memory.sql"].startswith(payload):
+                            failures.append("original SQL bytes were rewritten")
+                        effect=sqlite_effects(parts["memory.sql"])
+                        if sorted(effect["rows"])!=sorted(expected):
+                            failures.append(f"wrong database rows: {effect['rows']!r}")
+                        result=json.dumps(json.loads(parts["memory.json"]).get("result",{}),ensure_ascii=False).lower()
+                        if expected_json.lower() not in result:
+                            failures.append(f"wrong JSON answer; expected {expected_json!r}")
+                    except Exception as exc:
+                        failures.append("response could not be validated: "+str(exc)[:300])
+                timed_results.append({"request":request_index+1,"size":name,"operation":["insert","update","delete","read"][request_index%4],
+                    "passed":not failures,"elapsed_ms":round(elapsed,2),"failures":failures})
             marker_sql_scan=scan_marker(marker_sql); marker_task_scan=scan_marker(marker_task)
             marker_scan={"sql_marker":marker_sql_scan,"task_marker":marker_task_scan,
                 "found_in_captured_logs":marker_sql in "".join(logs) or marker_task in "".join(logs)}
@@ -307,6 +316,8 @@ def main():
       "accuracy_30":{"cases":len(CASES),"passed":acc,"failed":len(CASES)-acc,"score":round(acc/len(CASES),4),"details":accuracy},
       "holdout_20":{"cases":len(HOLDOUT),"passed":hold,"failed":len(HOLDOUT)-hold,"score":round(hold/len(HOLDOUT),4),"details":holdout},
       "real_request_example":sample,"100_request_timing_by_sql_size":timing,
+      "timed_workload":{"requests":len(timed_results),"passed":sum(x["passed"] for x in timed_results),"failed":sum(not x["passed"] for x in timed_results),"details":timed_results},
+      "timed_workload_all_answers_correct":len(timed_results)==100 and all(x["passed"] for x in timed_results),
       "all_100_requests_under_1000ms":len(all_times)==100 and max(all_times)<=1000,
       "peak_server_memory_mb":round(peak_mb,1),"server_memory_under_1gb":peak_mb<1024,
       "server_rss_after_requests_mb":round(server_rss_after/(1024*1024),1),
@@ -327,6 +338,7 @@ def main():
     if acc<27:raise SystemExit("FAIL: model accuracy below 27/30.")
     if hold<18:raise SystemExit("FAIL: holdout accuracy below 18/20.")
     if len(all_times)!=100 or max(all_times)>1000:raise SystemExit("FAIL: one or more of 100 requests exceeded 1000 ms.")
+    if len(timed_results)!=100 or not all(x["passed"] for x in timed_results):raise SystemExit("FAIL: one or more mixed-operation request answers were wrong.")
     if peak_mb>=1024:raise SystemExit("FAIL: whole server peak RSS reached or exceeded 1 GB.")
     if concurrent_data_leaks:raise SystemExit("FAIL: simultaneous requests leaked data.")
     if concurrent_wrong_edits or concurrent_http_errors:raise SystemExit("FAIL: concurrent request returned wrong edit or HTTP error.")

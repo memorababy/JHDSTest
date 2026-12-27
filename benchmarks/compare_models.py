@@ -27,6 +27,8 @@ def run_candidate(label: str, model_path: Path) -> dict:
         "accuracy_30": report.get("accuracy_30"),
         "holdout_20": report.get("holdout_20"),
         "100_request_timing_by_sql_size": report.get("100_request_timing_by_sql_size"),
+        "timed_workload": report.get("timed_workload"),
+        "timed_workload_all_answers_correct": report.get("timed_workload_all_answers_correct"),
         "peak_server_memory_mb": report.get("peak_server_memory_mb"),
         "isolation": report.get("isolation"),
         "offline": report.get("offline"),
