@@ -391,3 +391,5 @@ def test_action_string_fields_have_explicit_grammar_limits():
                 assert any(option.get("type")=="string" and option.get("maxLength")==256 for option in field["anyOf"])
             elif field.get("type")=="string":
                 assert field.get("maxLength",0)>0
+            elif "enum" in field:
+                assert field.get("type")=="string" and field.get("maxLength",0)>=max(len(v) for v in field["enum"])

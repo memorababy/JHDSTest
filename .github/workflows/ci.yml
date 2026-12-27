@@ -47,6 +47,10 @@ jobs:
         env:
           PYTHONPATH: .
         run: python -m pytest -v tests/python/
+      - name: Run deterministic fake-model acceptance across 50 cases and 100 requests
+        env:
+          PYTHONPATH: .
+        run: python benchmarks/run_fake_model_eval.py
       - name: Run real-model accuracy, 100 size-mixed requests, isolation and offline benchmark
         env:
           PYTHONPATH: .

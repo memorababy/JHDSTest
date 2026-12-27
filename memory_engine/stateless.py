@@ -71,7 +71,7 @@ def build_sql_from_actions(actions: list[dict[str, Any]], dialect: str | None = 
             elif op == "update":
                 values=action.get("values") or ({"value":action["value"]} if "value" in action else {})
                 if not isinstance(values,dict) or not values: raise ValueError("UPDATE requires values.")
-                where=action.get("where") or [{"column":"user_id","operator":"=","value":user_id},{"column":"key","operator":"=","value":key}]
+                where=action["where"] if "where" in action else [{"column":"user_id","operator":"=","value":user_id},{"column":"key","operator":"=","value":key}]
                 where_cols={x.get("column") for x in where if isinstance(x,dict)}
                 if table == '"memories"' and ("user_id" not in where_cols or not ({"key","id"} & where_cols)): raise ValueError("Memory UPDATE must be scoped by user_id and key or id.")
                 sets=[_ident(k)+" = "+_literal(v) for k,v in values.items()]
@@ -169,7 +169,7 @@ def _model_context(db: sqlite3.Connection, task: str = "") -> str:
                   "setting":{"preference","theme"},"settings":{"preference","theme"},
                   "prefer":{"preference"},"preferred":{"preference"},"preference":{"setting"}}
         for word in tuple(words): words.update(synonyms.get(word,set()))
-        user_ids=set(re.findall(r"\buser\s+([a-z0-9_-]+)\b",task.lower()))
+        user_ids=set(re.findall(r"\buser(?:_id)?\s+([a-z0-9_-]+)\b",task.lower()))
         rows=db.execute("SELECT user_id,key,value,updated_at FROM memories ORDER BY updated_at DESC,id DESC LIMIT 512").fetchall()
         ranked=[]
         for uid,key,value,updated_at in rows:
