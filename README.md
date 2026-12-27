@@ -14,7 +14,7 @@ A local-model SQL memory service. Each request supplies its current SQL file and
 
 ## Model
 
-**Qwen3-0.6B Q4_0**, Apache-2.0, GGUF weights: 428,970,080 bytes. The matching Qwen3 tokenizer JSON is bundled under `models/llm/`, loaded once at startup, and used to bound prompt size. Model source: [ggml-org/Qwen3-0.6B-GGUF](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF).
+**Qwen3-0.6B Q4_0**, Apache-2.0, GGUF weights: 428,970,080 bytes. The GGUF file carries the model tokenizer; prompt sizing uses llama.cpp tokenization directly, avoiding a duplicate tokenizer asset and parser in memory. Model source: [ggml-org/Qwen3-0.6B-GGUF](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF).
 
 | Candidate | Quantized size | License | SQL/coding fit | Evidence |
 |---|---:|---|---|---|
