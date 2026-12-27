@@ -478,3 +478,16 @@ def test_prompt_examples_and_128_token_generation_budget():
     assert MODEL_MAX_TOKENS == 128
     assert "list(user_id,field=" in SYSTEM_PROMPT
     assert "Examples:" not in SYSTEM_PROMPT_NO_EXAMPLES
+
+
+def test_chatml_prefix_uses_actual_newline_tokens_not_literal_backslash_n():
+    from memory_engine.llm import _chatml_system_prefix
+
+    prompt = "system prompt"
+    expected = (
+        "<|im_start|>system" + chr(10) + prompt + "<|im_end|>" +
+        chr(10) + "<|im_start|>user" + chr(10)
+    )
+    actual = _chatml_system_prefix(prompt)
+    assert actual == expected
+    assert chr(92) + "n" not in actual
