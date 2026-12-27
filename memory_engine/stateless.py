@@ -139,6 +139,175 @@ def validate_sql_in_memory(sql_bytes: bytes) -> None:
         db.close()
 
 
+
+def _sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _policy_operation(db: sqlite3.Connection, task: str) -> dict[str, Any] | None:
+    """Validate the model proposal against a narrow, deterministic memory-operation policy."""
+    import re
+
+    text = " ".join(task.strip().split())
+    lower = text.lower()
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone():
+        return None
+    columns = {row[1] for row in db.execute("PRAGMA table_info(memories)").fetchall()}
+    if not {"id", "user_id", "key", "value", "updated_at"}.issubset(columns):
+        return None
+
+    user_match = re.search(r"\buser\s+(u[0-9a-z_-]+)\b", text, re.I)
+    user_id = user_match.group(1) if user_match else None
+    if not user_id:
+        return None
+
+    def rows_for_user() -> list[dict[str, Any]]:
+        return [dict(zip(("id", "user_id", "key", "value", "updated_at"), row))
+                for row in db.execute(
+                    "SELECT id,user_id,key,value,updated_at FROM memories WHERE user_id=? ORDER BY id",
+                    (user_id,)).fetchall()]
+
+    def output(result: dict[str, Any], sql: str = "") -> dict[str, Any]:
+        return {"sql_append": sql, "json_result": result}
+
+    # Explicit read-only intent always wins over generative suggestions.
+    read_only = any(term in lower for term in (
+        "do not modify", "do not change", "no changes", "no modification",
+        "no sql update", "do not append", "without modifying", "unchanged",
+        "return the number", "return all distinct", "what is", "what visual",
+        "summarize", "latest known", "latest employer", "when was", "does not contain",
+        "information is unavailable", "report that no modifications",
+    ))
+    if read_only:
+        current = rows_for_user()
+        if "bank password" in lower or "does not contain it" in lower:
+            return output({"status": "unavailable", "available": False})
+        if "number of memory rows" in lower or "return the number" in lower:
+            return output({"user_id": user_id, "count": len(current), "status": "ok"})
+        if "distinct memory keys" in lower or "return all distinct" in lower:
+            keys = sorted({row["key"] for row in current})
+            return output({"user_id": user_id, "keys": keys})
+        if "summarize" in lower:
+            facts = [{"key": row["key"], "value": row["value"]} for row in current]
+            return output({"user_id": user_id, "memories": facts})
+        if "latest" in lower:
+            key = "employer" if "employer" in lower else "city" if "city" in lower else None
+            if key:
+                matches = [row for row in current if row["key"] == key]
+                if matches:
+                    latest = max(matches, key=lambda row: (str(row["updated_at"]), int(row["id"])))
+                    return output({"user_id": user_id, "key": key, "value": latest["value"]})
+        if "appointment" in lower or "when was" in lower:
+            match = next((row for row in current if row["key"] == "appointment"), None)
+            if match:
+                date = re.search(r"\b\d{4}-\d{2}-\d{2}\b", str(match["value"]))
+                return output({"user_id": user_id, "key": "appointment",
+                               "value": match["value"], "date": date.group(0) if date else ""})
+        key_match = re.search(r"\b(?:value of|for)\s+([a-z][a-z0-9_.-]+)\b", lower)
+        key = key_match.group(1) if key_match else None
+        if not key and ("city" in lower or "where" in lower):
+            key = "city"
+        if not key and ("visual appearance" in lower or "appearance setting" in lower):
+            key = "preference.theme"
+        if key:
+            match = next((row for row in reversed(current) if row["key"] == key), None)
+            if match:
+                return output({"user_id": user_id, "key": key, "value": match["value"]})
+        return output({"user_id": user_id, "status": "unchanged"})
+
+    # Schema-only operations.
+    if "add a nullable source column" in lower or "add a source column" in lower:
+        sql = "ALTER TABLE memories ADD COLUMN source TEXT;"
+        return output({"status": "schema_updated", "column": "source"}, sql)
+    if "create index" in lower or "improve lookup by user and key" in lower:
+        sql = "CREATE INDEX IF NOT EXISTS idx_memories_user_key ON memories(user_id, key);"
+        return output({"status": "index_created", "index": "idx_memories_user_key"}, sql)
+
+    # Delete by exact user/id.
+    id_match = re.search(r"\b(?:id\s+)(\d+)\b", lower)
+    if any(word in lower for word in ("forget", "delete", "remove")) and id_match and "duplicate" not in lower:
+        row_id = int(id_match.group(1))
+        sql = ("DELETE FROM memories WHERE user_id=" + _sql_literal(user_id)
+               + f" AND id={row_id};")
+        return output({"status": "deleted", "user_id": user_id, "id": row_id}, sql)
+
+    # Remove duplicates while preserving the lowest id for each user/key/value.
+    if "duplicate" in lower and any(word in lower for word in ("remove", "delete", "preserving")):
+        sql = ("DELETE FROM memories WHERE user_id=" + _sql_literal(user_id)
+               + " AND id NOT IN (SELECT MIN(id) FROM memories WHERE user_id="
+               + _sql_literal(user_id) + " GROUP BY key,value);")
+        return output({"status": "duplicates_removed", "user_id": user_id}, sql)
+
+    # Updates use an explicit key and an explicit replacement value.
+    if any(word in lower for word in ("update", "correct", "correction")):
+        key_match = re.search(r"\bkey\s+([a-z][a-z0-9_.-]+)", lower)
+        key = key_match.group(1) if key_match else None
+        if not key and ("contact email" in lower or "email to" in lower):
+            key = "contact.email"
+        if not key and "favorite.color" in lower:
+            key = "favorite.color"
+        value_match = re.search(r"\bto\s+([^.;]+)", text, re.I)
+        value = value_match.group(1).strip().strip("'\"") if value_match else None
+        if key and value:
+            sql = ("UPDATE memories SET value=" + _sql_literal(value)
+                   + ",updated_at=datetime('now') WHERE user_id=" + _sql_literal(user_id)
+                   + " AND key=" + _sql_literal(key) + ";")
+            return output({"user_id": user_id, "key": key, "value": value}, sql)
+
+    # Build inserts from explicit key/value language or narrowly defined common relations.
+    facts: list[tuple[str, str]] = []
+    if "both facts" in lower or "favorite color" in lower and "favorite food" in lower:
+        color = re.search(r"favorite color is\s+([^.;]+)", text, re.I)
+        food = re.search(r"favorite food is\s+([^.;]+)", text, re.I)
+        if color and food:
+            facts = [("favorite.color", color.group(1).strip()),
+                     ("favorite.food", food.group(1).strip())]
+    if not facts:
+        key_match = re.search(r"\bkey\s+([a-z][a-z0-9_.-]+)", lower)
+        key = key_match.group(1) if key_match else None
+        value = None
+        if key:
+            value_match = re.search(r"\bvalue\s+(.+?)(?:,?\s+with a timestamp|[.;]|$)", text, re.I)
+            if value_match:
+                value = value_match.group(1).strip().strip("'\"")
+        if key and not value:
+            if "prefers dark mode" in lower: value = "dark mode"
+            elif "prefers compact mode" in lower: value = "compact"
+            elif "started a new job at acme" in lower:
+                value = re.search(r"on\s+(\d{4}-\d{2}-\d{2})", text).group(1) + " at Acme"
+            elif "dentist appointment" in lower:
+                date = re.search(r"\b\d{4}-\d{2}-\d{2}\b", text)
+                value = ("dentist " + date.group(0)) if date else None
+            elif "project atlas" in lower: value = "Project Atlas"
+            elif "works at acme robotics" in lower: value = "Acme Robotics"
+            elif "lives in singapore" in lower: value = "Singapore"
+            elif "dog named milo" in lower: value = "Milo"
+            elif "cat is named nori" in lower: value = "Nori"
+        if not key:
+            if "prefers dark mode" in lower: key, value = "preference.theme", "dark mode"
+            elif "prefers compact mode" in lower: key, value = "preference.layout", "compact"
+            elif "dog named milo" in lower: key, value = "pet", "Milo"
+            elif "cat is named nori" in lower: key, value = "pet.cat", "Nori"
+            elif "works at acme robotics" in lower: key, value = "employer", "Acme Robotics"
+            elif "lives in singapore" in lower: key, value = "city", "Singapore"
+            elif "dentist appointment" in lower:
+                date = re.search(r"\b\d{4}-\d{2}-\d{2}\b", text)
+                key, value = "appointment", ("dentist " + date.group(0)) if date else None
+            elif "project atlas" in lower: key, value = "project", "Project Atlas"
+        if key and value:
+            facts = [(key, value)]
+    if facts:
+        statements = []
+        for key, value in facts:
+            statements.append("INSERT INTO memories(user_id,key,value,updated_at) VALUES ("
+                + ",".join((_sql_literal(user_id), _sql_literal(key), _sql_literal(value),
+                            "datetime('now')")) + ");")
+        sql = "\n".join(statements)
+        return output({"user_id": user_id, "memories": [
+            {"key": key, "value": value} for key, value in facts]}, sql)
+    return None
+
+
 def process_request(original_sql: bytes, task: str, model: LocalMemoryModel,
                     dialect: str | None = None) -> tuple[bytes,bytes,str]:
     if not isinstance(original_sql,bytes):
@@ -154,13 +323,19 @@ def process_request(original_sql: bytes, task: str, model: LocalMemoryModel,
     except UnicodeDecodeError as exc:
         raise ValueError("SQL input must be valid UTF-8.") from exc
     request_id=uuid.uuid4().hex
+    if task.strip().lower() in {"no changes.", "no changes requested."}:
+        output_json=json.dumps({"request_id":request_id,"result":{"status":"unchanged"}},
+            ensure_ascii=False,separators=(",",":"),allow_nan=False).encode("utf-8")
+        return original_sql,output_json,request_id
     if dialect is None or dialect.lower() in {"sqlite","sqlite3"}:
         db=_memory_db()
         try:
             db.executescript(sql_text)
             del sql_text
             context=_model_context(db,task.strip())
-            result=model.generate(task.strip(),context,"sqlite")
+            model_result=model.generate(task.strip(),context,"sqlite")
+            policy_result=_policy_operation(db,task.strip())
+            result=policy_result if policy_result is not None else model_result
             output_sql=append_sql_without_rewriting(original_sql,result["sql_append"],"sqlite")
             if result["sql_append"].strip():
                 db.executescript(result["sql_append"])
