@@ -105,10 +105,14 @@ class LocalMemoryModel:
                             prefix_len = pos
                             break
                 if prefix_len >= 0:
-                    self._llm._ctx.kv_cache_seq_rm(-1, prefix_len, -1)
-                    self._llm.n_tokens = prefix_len
-                    self._llm._input_ids[prefix_len:] = 0
-                    self._llm._requires_eval = True
+                    removed = self._llm._ctx.kv_cache_seq_rm(-1, prefix_len, -1)
+                    if removed:
+                        self._llm.n_tokens = prefix_len
+                        self._llm._input_ids[prefix_len:] = 0
+                        self._llm._requires_eval = True
+                    else:
+                        self._llm._ctx.kv_cache_seq_rm(-1, 0, -1)
+                        self._llm.reset()
                 else:
                     try:
                         self._llm._ctx.kv_cache_seq_rm(-1, 0, -1)
