@@ -383,6 +383,9 @@ def main():
     if len(all_times)!=100 or max(all_times)>1000:raise SystemExit("FAIL: one or more of 100 requests exceeded 1000 ms.")
     if len(timed_results)!=100 or not all(x["passed"] for x in timed_results):raise SystemExit("FAIL: one or more mixed-operation request answers were wrong.")
     if peak_mb>=1024:raise SystemExit("FAIL: whole server peak RSS reached or exceeded 1 GB.")
+    if not report["offline"]["fresh_github_checkout"]:raise SystemExit("FAIL: benchmark did not run from a clean fresh checkout.")
+    if not report["offline"]["outbound_network_blocked_except_loopback"] or not report["offline"]["inference_completed_without_external_network"]:
+        raise SystemExit("FAIL: fresh-checkout inference did not complete with outbound network blocked.")
     if concurrent_data_leaks or sequential_data_leak:raise SystemExit("FAIL: request data leaked across request boundaries.")
     if sequential_http_error is not None or sequential_wrong_edit or not sequential_unavailable:raise SystemExit("FAIL: sequential no-persistence probe did not return unavailable without edits.")
     if concurrent_wrong_edits or concurrent_http_errors:raise SystemExit("FAIL: concurrent request returned wrong edit or HTTP error.")
