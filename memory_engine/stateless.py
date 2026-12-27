@@ -114,7 +114,7 @@ def build_sql_from_actions(actions: list[dict[str, Any]], dialect: str | None = 
         elif op == "drop_table":
             statements.append("DROP TABLE " + table + ";")
         else: raise ValueError("Unsupported structured action operation: " + op)
-    sql = "\\n".join(statements)
+    sql = "\n".join(statements)
     if sql: append_sql_without_rewriting(b"", sql, dialect)
     return sql
 
