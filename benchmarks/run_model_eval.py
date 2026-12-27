@@ -160,14 +160,20 @@ def offline_network_probe():
     code = """
 import socket
 original = socket.socket.connect
+original_getaddrinfo = socket.getaddrinfo
 def guarded(self, address):
     if isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1", "localhost"):
         return original(self, address)
     raise OSError("outbound network disabled")
+def guarded_dns(host, *args, **kwargs):
+    if host in ("127.0.0.1", "::1", "localhost"):
+        return original_getaddrinfo(host, *args, **kwargs)
+    raise OSError("outbound DNS disabled")
 socket.socket.connect = guarded
+socket.getaddrinfo = guarded_dns
 sock = socket.socket()
 try:
-    sock.connect(("203.0.113.1", 9))
+    socket.getaddrinfo("example.com", 443)
 except OSError:
     raise SystemExit(0)
 raise SystemExit(1)
