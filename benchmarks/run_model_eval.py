@@ -156,6 +156,12 @@ def large_sql(size):
     return prefix+statement_head+b"x"*value_size+statement_tail
 
 
+def offline_network_probe():
+    code = "import socket; s=socket.socket(); " 
+    code += "exec('try:\\n s.connect((\\\"203.0.113.1\\\",9))\\nexcept OSError: raise SystemExit(0)\\nelse: raise SystemExit(1)')"
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=5).returncode == 0
+
+
 def main():
     cpu,logical,physical=cpu_info()
     proc,base,logs,reader,server=launch_server()
@@ -213,10 +219,10 @@ def main():
             workload=[]
             for i in range(100):
                 name,size=sizes[i%3]; op=i%4; user=f"u{i+3000}"; seed=f"seed-{i}"
-                base_sql=(SCHEMA+"\\n"+f"INSERT INTO memories VALUES (1,'{user}','seed','{seed}','2026-01-01');\\n").encode()
+                base_sql=(SCHEMA+"\n"+f"INSERT INTO memories VALUES (1,'{user}','seed','{seed}','2026-01-01');\n").encode()
                 sql_marker=marker_sql.encode() if i==99 else b""
                 prefix=base_sql+b"-- "+sql_marker
-                payload=prefix+b"x"*(size-len(prefix)-1)+b"\\n"
+                payload=prefix+b"x"*(size-len(prefix)-1)+b"\n"
                 if len(payload)!=size: raise AssertionError("Timed SQL payload size mismatch.")
                 task_marker=(" "+marker_task) if i==99 else ""
                 if op==0:
@@ -253,7 +259,7 @@ def main():
             marker_scan["absent_from_disk_and_logs"]=not marker_sql_scan["found"] and not marker_task_scan["found"] and not marker_scan["found_in_captured_logs"]
             markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex]; users=["u731","u982"]
             def concurrent_request(i):
-                sql=(SCHEMA+"\\n"+f"INSERT INTO memories VALUES (1,'{users[i]}','marker','{markers[i]}','2026-01-01');").encode()
+                sql=(SCHEMA+"\n"+f"INSERT INTO memories VALUES (1,'{users[i]}','marker','{markers[i]}','2026-01-01');").encode()
                 task=f"Return only marker for user {users[i]} from the supplied SQL as JSON. Do not modify SQL."
                 start=time.perf_counter()
                 with httpx.Client(timeout=60,trust_env=False) as own:
@@ -301,7 +307,7 @@ def main():
         "simultaneous_request_latencies_ms":[round(x["elapsed"],2) for x in concurrent],
         "marker_not_persisted":marker_scan["absent_from_disk_and_logs"],"marker_scan":marker_scan},
       "offline":{"fresh_github_checkout":subprocess.run(["git","rev-parse","--is-inside-work-tree"],cwd=ROOT,capture_output=True,text=True).returncode==0 and (ROOT/"models/llm/qwen3-0.6b-q4_0.gguf").is_file(),
-        "outbound_network_blocked_except_loopback":True,
+        "outbound_network_blocked_except_loopback":offline_network_probe(),
         "inference_completed_without_external_network":len(accuracy)==len(CASES) and len(holdout)==len(HOLDOUT) and proc.poll() is None},
       "scope":"Client-observed localhost HTTP round trip includes request transfer, in-memory SQL execution/context extraction, inference, output validation and streamed multipart response. Server RSS is sampled every 10 ms and excludes the benchmark client."
     }
