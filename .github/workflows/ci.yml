@@ -2,7 +2,7 @@ name: Stateless Memory API CI
 on:
   pull_request:
 concurrency:
-  group: stateless-memory-ci-${{ github.event.pull_request.number || github.ref }}-${{ github.sha }}
+  group: stateless-memory-ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
   tests-and-model-benchmark:
@@ -41,6 +41,8 @@ jobs:
                           raise SystemExit(f"Non-memory SQLite connection found in {path}:{node.lineno}")
           PY
           python -m memory_engine.cli --help
+      - name: Syntax-check every code cell in the Colab notebook
+        run: python scripts/check_notebook_syntax.py
       - name: Run SQL transport and file-isolation tests
         env:
           PYTHONPATH: .
@@ -52,7 +54,7 @@ jobs:
           set -o pipefail
           python benchmarks/run_model_eval.py | tee model-benchmark.json
       - name: Compare Qwen2.5-Coder and SmolLM2 on the same acceptance suite
-        if: always()
+        if: ${{ !cancelled() }}
         env:
           PYTHONPATH: .
         run: |

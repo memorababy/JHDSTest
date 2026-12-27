@@ -10,7 +10,8 @@ from email.parser import BytesParser
 import pytest
 import sqlglot
 
-from memory_engine.stateless import append_sql_without_rewriting, build_multipart_response, build_sql_from_actions, validate_sql_in_memory
+from memory_engine.llm import MODEL_RESPONSE_SCHEMA
+from memory_engine.stateless import _model_context, append_sql_without_rewriting, build_multipart_response, build_sql_from_actions, validate_sql_in_memory
 
 
 NOOP_SQL = [
@@ -299,3 +300,61 @@ def test_structured_create_table_compiles_column_constraints() -> None:
         ],
     }])
     validate_sql_in_memory(sql.encode())
+
+
+def test_model_schema_restricts_operations_and_bounds_json_result() -> None:
+    schema = MODEL_RESPONSE_SCHEMA
+    branches = schema["properties"]["actions"]["items"]["anyOf"]
+    operations = {branch["properties"]["operation"]["enum"][0] for branch in branches}
+    assert operations == {
+        "insert", "update", "delete", "delete_duplicates",
+        "create_table", "add_column", "create_index", "drop_table",
+    }
+    required_by_operation = {
+        branch["properties"]["operation"]["enum"][0]: set(branch["required"])
+        for branch in branches
+    }
+    assert required_by_operation == {
+        "insert": {"operation", "table", "values"},
+        "update": {"operation", "table", "values", "where"},
+        "delete": {"operation", "table", "where"},
+        "delete_duplicates": {"operation", "table", "partition_by", "preserve_column", "where"},
+        "create_table": {"operation", "table", "columns"},
+        "add_column": {"operation", "table", "column", "type"},
+        "create_index": {"operation", "table", "columns"},
+        "drop_table": {"operation", "table"},
+    }
+    result = schema["properties"]["json_result"]
+    assert set(result["required"]) == {"status", "count", "value", "summary", "items"}
+    assert result["additionalProperties"] is False
+    assert result["properties"]["items"]["maxItems"] == 8
+    assert result["properties"]["summary"]["maxLength"] == 64
+    assert schema["properties"]["actions"]["maxItems"] == 2
+
+
+def test_structured_drop_table_compiles_safely() -> None:
+    sql = build_sql_from_actions([{"operation": "drop_table", "table": "lab_obsolete"}])
+    assert sql == 'DROP TABLE "lab_obsolete";'
+    validate_sql_in_memory(
+        b"CREATE TABLE lab_obsolete(id INTEGER, payload TEXT);\n" + sql.encode()
+    )
+
+
+def test_context_picker_prioritizes_matching_user_and_key_rows() -> None:
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute(
+            "CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT)"
+        )
+        db.executemany(
+            "INSERT INTO memories(user_id,key,value,updated_at) VALUES(?,?,?,?)",
+            [(f"u{i}", "language", f"distractor-{i}", "2026-01-01") for i in range(10)]
+            + [("u_target", "language", "Python", "2026-01-01")],
+        )
+        context = json.loads(_model_context(db, "Read language for user u_target"))
+        rows = context["tables"][0]["rows"]
+        assert rows[0]["user_id"] == "u_target"
+        assert rows[0]["key"] == "language"
+        assert rows[0]["value"] == "Python"
+    finally:
+        db.close()

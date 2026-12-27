@@ -196,7 +196,27 @@ def _model_context(db: sqlite3.Connection, task: str) -> str:
         else:
             where, params = "", []
         count = db.execute(f"SELECT COUNT(*) FROM {qname}{where}", params).fetchone()[0]
-        rows = db.execute(f"SELECT {select_values} FROM {qname}{where} LIMIT 6", params).fetchall()
+        rank_groups = {"user_id": [], "key": [], "other": []}
+        rank_params = []
+        for column, exact_weight, like_weight in (("user_id", 20, 16), ("key", 16, 12)):
+            if column in columns:
+                qcolumn = '"' + column + '"'
+                for term in terms:
+                    rank_groups[column].append(
+                        f"CASE WHEN CAST({qcolumn} AS TEXT) = ? THEN {exact_weight} "
+                        f"WHEN CAST({qcolumn} AS TEXT) LIKE ? THEN {like_weight} ELSE 0 END"
+                    )
+                    rank_params.extend([term, f"%{term}%"])
+        for col in qcols:
+            for term in terms:
+                rank_groups["other"].append(f"CASE WHEN CAST({col} AS TEXT) LIKE ? THEN 1 ELSE 0 END")
+                rank_params.append(f"%{term}%")
+        order_groups = [
+            "(" + " + ".join(rank_groups[name]) + ") DESC"
+            for name in ("user_id", "key", "other") if rank_groups[name]
+        ]
+        order = " ORDER BY " + ", ".join(order_groups) if order_groups else ""
+        rows = db.execute(f"SELECT {select_values} FROM {qname}{where}{order} LIMIT 6", params + rank_params).fetchall()
         sample_only = False
         if not rows and count == 0 and not terms:
             rows = db.execute(f"SELECT {select_values} FROM {qname} LIMIT 2").fetchall()
@@ -210,7 +230,7 @@ def _model_context(db: sqlite3.Connection, task: str) -> str:
     payload = {"dialect":"sqlite","tables":tables,
                "note":"Bounded relevant-row sample; original SQL bytes are preserved separately."}
     encoded = json.dumps(payload,ensure_ascii=False,separators=(",",":"),default=str)
-    while len(encoded) > 1200:
+    while len(encoded) > 7000:
         removable = next((table for table in reversed(tables) if table["rows"]), None)
         if removable is not None:
             removable["rows"].pop()

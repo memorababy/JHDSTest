@@ -255,26 +255,57 @@ def main():
             marker_sql="JHDSTEST_SQL_MARKER_"+uuid.uuid4().hex
             marker_task="JHDSTEST_TASK_MARKER_"+uuid.uuid4().hex
             workload=[]
+            def build_real_rows(size, target_user, target_seed, marker=''):
+                sql=(SCHEMA+"\n").encode()
+                expected=[]
+                def add_row(row_id,user,key,value):
+                    nonlocal sql
+                    line=(f"INSERT INTO memories VALUES ({row_id},'{user}','{key}','{value}','2026-01-01');\n").encode()
+                    sql += line
+                    expected.append([user,key,value])
+                add_row(1,target_user,"seed",target_seed)
+                row_id=2
+                if marker:
+                    add_row(row_id,f"u{row_id+8000}","audit_marker",marker)
+                    row_id += 1
+                while True:
+                    row_user=f"u{row_id+8000}"; row_key=f"preference.field_{row_id%17}"
+                    row_value=f"stored_value_{row_id:06d}"
+                    row_bytes=(f"INSERT INTO memories VALUES ({row_id},'{row_user}','{row_key}','{row_value}','2026-01-01');\n").encode()
+                    if len(sql)+len(row_bytes)+120 >= size: break
+                    add_row(row_id,row_user,row_key,row_value)
+                    row_id += 1
+                remaining=size-len(sql)
+                if remaining:
+                    # Distribute the remaining bytes into realistic text values, not comments.
+                    if remaining < 90:
+                        raise AssertionError(f"Could not exactly fill realistic row workload: {remaining} bytes remain")
+                    row_user=f"u{row_id+8000}"; row_key=f"preference.field_{row_id%17}"
+                    prefix=(f"INSERT INTO memories VALUES ({row_id},'{row_user}','{row_key}','").encode()
+                    suffix=b"','2026-01-01');\n"
+                    value_bytes=remaining-len(prefix)-len(suffix)
+                    if value_bytes < 8: raise AssertionError("Insufficient space for a realistic filler row.")
+                    value="context_" + ("z" * (value_bytes-8))
+                    add_row(row_id,row_user,row_key,value)
+                if len(sql)!=size: raise AssertionError(f"SQL payload size mismatch: {len(sql)} != {size}")
+                return sql, expected
             for i in range(100):
                 name,size=sizes[i%3]; op=i%4; user=f"u{i+3000}"; seed=f"seed-{i}"
-                base_sql=(SCHEMA+"\n"+f"INSERT INTO memories VALUES (1,'{user}','seed','{seed}','2026-01-01');\n").encode()
-                sql_marker=marker_sql.encode() if i==99 else b""
-                prefix=base_sql+b"-- "+sql_marker
-                payload=prefix+b"x"*(size-len(prefix)-1)+b"\n"
-                if len(payload)!=size: raise AssertionError("Timed SQL payload size mismatch.")
+                sql_marker=marker_sql if i==99 else ""
+                payload,all_rows=build_real_rows(size,user,seed,sql_marker)
                 task_marker=(" "+marker_task) if i==99 else ""
                 if op==0:
                     task=f"Remember for user {user} that language is Python. Store key language and value Python.{task_marker}"
-                    expected=[[user,"seed",seed],[user,"language","Python"]]; expected_json="python"
+                    expected=all_rows+[[user,"language","Python"]]; expected_json="python"
                 elif op==1:
                     task=f"Update user {user} key seed from {seed} to revised-{i}.{task_marker}"
-                    expected=[[user,"seed",f"revised-{i}"]]; expected_json=f"revised-{i}"
+                    expected=[([u,k,f"revised-{i}"] if u==user and k=="seed" else [u,k,v]) for u,k,v in all_rows]; expected_json=f"revised-{i}"
                 elif op==2:
                     task=f"Delete only key seed for user {user}. Report deletion.{task_marker}"
-                    expected=[]; expected_json="deletion"
+                    expected=[row for row in all_rows if not (row[0]==user and row[1]=="seed")]; expected_json="deletion"
                 else:
                     task=f"Read the seed value for user {user} and return it in JSON without changing SQL.{task_marker}"
-                    expected=[[user,"seed",seed]]; expected_json=seed
+                    expected=all_rows; expected_json=seed
                 workload.append((name,payload,task,expected,expected_json))
             timed_results=[]
             for request_index,(name,payload,task,expected,expected_json) in enumerate(workload):
@@ -322,7 +353,7 @@ def main():
                     sequential_unavailable="unavailable" in probe_result
                 except Exception:
                     sequential_http_error="invalid_multipart"
-            markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex]; users=["u731","u982"]
+            markers=["IA_"+uuid.uuid4().hex,"IB_"+uuid.uuid4().hex]; users=["u731","u982"]
             def concurrent_request(i):
                 sql=(SCHEMA+"\n"+f"INSERT INTO memories VALUES (1,'{users[i]}','marker','{markers[i]}','2026-01-01');").encode()
                 task=f"Return only marker for user {users[i]} from the supplied SQL as JSON. Do not modify SQL."
