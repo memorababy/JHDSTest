@@ -315,7 +315,7 @@ def main():
                     sequential_unavailable="unavailable" in probe_result
                 except Exception:
                     sequential_http_error="invalid_multipart"
-                        markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex]; users=["u731","u982"]
+            markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex]; users=["u731","u982"]
             def concurrent_request(i):
                 sql=(SCHEMA+"\n"+f"INSERT INTO memories VALUES (1,'{users[i]}','marker','{markers[i]}','2026-01-01');").encode()
                 task=f"Return only marker for user {users[i]} from the supplied SQL as JSON. Do not modify SQL."
