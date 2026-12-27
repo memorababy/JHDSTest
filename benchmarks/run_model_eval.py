@@ -208,7 +208,11 @@ def main():
                 if r.status_code!=200:
                     accuracy.append({"id":case["id"],"passed":False,"elapsed_ms":round(elapsed,2),
                                      "failures":[f"HTTP {r.status_code}: {r.text[:400]}"]});continue
-                parts=attachments(r);passed,failures=score(case,parts["memory.sql"],parts["memory.json"])
+                try:
+                    parts=attachments(r);passed,failures=score(case,parts["memory.sql"],parts["memory.json"])
+                except Exception as exc:
+                    accuracy.append({"id":case["id"],"passed":False,"elapsed_ms":round(elapsed,2),"failures":["Invalid response attachments: "+str(exc)[:300]]})
+                    continue
                 accuracy.append({"id":case["id"],"passed":passed,"elapsed_ms":round(elapsed,2),"failures":failures})
                 if case["id"]=="insert-preference":
                     sample={"task":case["task"],"input_sql":case["sql"],"http_status":r.status_code,
@@ -221,7 +225,11 @@ def main():
                 if r.status_code!=200:
                     holdout.append({"id":case["id"],"passed":False,"elapsed_ms":round(elapsed,2),
                                     "failures":[f"HTTP {r.status_code}: {r.text[:400]}"]});continue
-                parts=attachments(r);passed,failures=score(case,parts["memory.sql"],parts["memory.json"])
+                try:
+                    parts=attachments(r);passed,failures=score(case,parts["memory.sql"],parts["memory.json"])
+                except Exception as exc:
+                    holdout.append({"id":case["id"],"passed":False,"elapsed_ms":round(elapsed,2),"failures":["Invalid response attachments: "+str(exc)[:300]]})
+                    continue
                 holdout.append({"id":case["id"],"passed":passed,"elapsed_ms":round(elapsed,2),"failures":failures})
             sizes=[("1KB",1_000),("10KB",10_000),("100KB",100_000)]
             by_size={name:[] for name,_ in sizes};response_sizes={name:[] for name,_ in sizes};output_sql_sizes={name:[] for name,_ in sizes}
@@ -309,7 +317,7 @@ def main():
         reader.join(timeout=2)
     acc=sum(x["passed"] for x in accuracy);hold=sum(x["passed"] for x in holdout)
     timing={name:{**stats(vals),"input_sql_bytes":size,
-                  "output_sql_bytes_min":min(output_sql_sizes[name]),"output_sql_bytes_max":max(output_sql_sizes[name]),
+                  "output_sql_bytes_min":min(output_sql_sizes[name],default=0),"output_sql_bytes_max":max(output_sql_sizes[name],default=0),
                   "multipart_response_min_bytes":min(response_sizes[name]),
                   "multipart_response_max_bytes":max(response_sizes[name])}
             for (name,size),vals in ((item,by_size[item[0]]) for item in sizes)}
