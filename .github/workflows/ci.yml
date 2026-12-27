@@ -58,7 +58,7 @@ jobs:
           set -o pipefail
           python benchmarks/run_model_eval.py | tee model-benchmark.json
       - name: Compare Qwen2.5-Coder and Qwen3 at 2 and 4 threads
-        if: ${{ !cancelled() }}
+        if: success()
         env:
           PYTHONPATH: .
         run: |

@@ -48,7 +48,12 @@ def actions_for_case(case):
         if "count" in low:return [{"operation":"count","user_id":uid}]
         if "list" in low or "summarize" in low:return [{"operation":"list","user_id":uid,"field":"key" if "key" in low else "value"}]
         expected=[str(x).lower() for x in case.get("expected_json_contains",[])]
-        if any(w in low for w in ("unknown","unavailable","missing")):return [{"operation":"none","status":"unavailable"}]
+        if any(w in low for w in ("unknown","unavailable","missing")) or "unavailable" in expected:
+            return [{"operation":"none","status":"unavailable"}]
+        if "unchanged" in expected or "no_change" in expected:
+            return [{"operation":"none","status":"unchanged"}]
+        if not after:
+            return [{"operation":"none","status":"unchanged"}]
         if expected:
             row=next((r for r in after if any(w in str(r[2]).lower() for w in expected)),after[0])
             return [{"operation":"read","user_id":row[0],"key":row[1]}]
