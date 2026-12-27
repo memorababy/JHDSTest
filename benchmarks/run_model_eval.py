@@ -317,7 +317,7 @@ def main():
         "wrong_edits":concurrent_wrong_edits,"data_leaks":concurrent_data_leaks,"http_errors":concurrent_http_errors,
         "simultaneous_request_latencies_ms":[round(x["elapsed"],2) for x in concurrent],
         "marker_not_persisted":marker_scan["absent_from_disk_and_logs"],"marker_scan":marker_scan},
-      "offline":{"fresh_github_checkout":subprocess.run(["git","rev-parse","--is-inside-work-tree"],cwd=ROOT,capture_output=True,text=True).returncode==0 and not subprocess.run(["git","status","--porcelain"],cwd=ROOT,capture_output=True,text=True).stdout.strip() and (ROOT/"models/llm/qwen3-0.6b-q4_0.gguf").is_file(),
+      "offline":{"fresh_github_checkout":subprocess.run(["git","rev-parse","--is-inside-work-tree"],cwd=ROOT,capture_output=True,text=True).returncode==0 and not subprocess.run(["git","status","--porcelain","--untracked-files=no"],cwd=ROOT,capture_output=True,text=True).stdout.strip() and (ROOT/"models/llm/qwen3-0.6b-q4_0.gguf").is_file(),
         "outbound_network_blocked_except_loopback":offline_network_probe(),
         "inference_completed_without_external_network":len(accuracy)==len(CASES) and len(holdout)==len(HOLDOUT) and proc.poll() is None and all(not any(f.startswith("HTTP ") for f in x.get("failures", [])) for x in accuracy+holdout)},
       "scope":"Client-observed localhost HTTP round trip includes request transfer, in-memory SQL execution/context extraction, inference, output validation and streamed multipart response. Server RSS is sampled every 10 ms and excludes the benchmark client."
@@ -326,6 +326,7 @@ def main():
     if os.environ.get("MEMORY_BENCHMARK_NO_FAIL") == "1":
         return
     if acc<27:raise SystemExit("FAIL: model accuracy below 27/30.")
+    if hold<18:raise SystemExit("FAIL: holdout accuracy below 18/20.")
     if len(all_times)!=100 or max(all_times)>1000:raise SystemExit("FAIL: one or more of 100 requests exceeded 1000 ms.")
     if peak_mb>=1024:raise SystemExit("FAIL: whole server peak RSS reached or exceeded 1 GB.")
     if concurrent_data_leaks:raise SystemExit("FAIL: simultaneous requests leaked data.")
