@@ -4,10 +4,10 @@ A local-model SQL memory service. Each request supplies its current SQL file and
 
 ## Data handling
 
-- The HTTP server does not persist request SQL or JSON to disk, a durable database, cache, or application logs.
+- The HTTP server does not persist request SQL or JSON to disk, a durable database, or application logs. llama-cpp-python imports diskcache as a runtime dependency, but this API never creates a disk-cache instance; only the fixed system prompt remains in the model KV cache.
 - SQLite requests are processed in a throwaway `:memory:` connection. ATTACH/DETACH, PRAGMA, virtual tables, extension loading, and file functions are denied. The connection closes before the response is sent.
 - The model receives the task and a bounded schema/relevant-row summary, not the entire SQL dump. The original SQL bytes are retained separately and returned unchanged when no change is needed.
-- The model emits structured operations (insert/update/delete and schema changes), never SQL text. Application code validates identifiers, quotes scalar values, requires scoped memory mutations, compiles SQL, rejects placeholders, and executes it in the same isolated in-memory SQLite connection before the response.
+- The model emits structured operations (insert/update/delete/duplicate-cleanup and schema changes), never SQL text. Application code validates identifiers, quotes scalar values, requires scoped memory mutations, compiles SQL, rejects placeholders, and executes it in the same isolated in-memory SQLite connection before the response.
 - Responses stream `memory.sql` and `memory.json` as binary multipart attachments without base64 expansion or temporary files.
 - The immutable system-instruction KV prefix is reused between requests; task, SQL-context, and generated tokens are evicted from the model KV cache after each request. HTTP responses use `Cache-Control: no-store`.
 - The server loads the local model once at startup. There are no hosted inference APIs or model downloads at runtime.
