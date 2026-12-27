@@ -56,11 +56,28 @@ class LocalMemoryModel:
         if not self._lock.acquire(timeout=MODEL_LOCK_TIMEOUT_SECONDS):
             raise ModelBusyError("The local model is busy; retry after the current request completes.")
         try:
-            user_prompt = json.dumps({"task": task, "sql_dialect": dialect or "sqlite", "sql_context": sql_context},
-                                     ensure_ascii=False, separators=(",", ":"))
+            context_obj = json.loads(sql_context)
+            user_payload = {"task": task, "sql_dialect": dialect or "sqlite", "sql_context": context_obj}
+            def encode_prompt() -> str:
+                return json.dumps(user_payload, ensure_ascii=False, separators=(",", ":"))
+            user_prompt = encode_prompt()
             user_tokens = self._llm.tokenize(user_prompt.encode("utf-8"), add_bos=False)
-            if len(self._system_tokens) + len(user_tokens) + MODEL_MAX_TOKENS + 96 > MODEL_CONTEXT:
-                raise ValueError("Task and relevant SQL context exceed the model context window.")
+            # Trim only supplied SQL context, preserving task and system instructions, until the
+            # actual model tokenizer confirms the complete request fits the 1,024-token window.
+            while len(self._system_tokens) + len(user_tokens) + MODEL_MAX_TOKENS + 96 > MODEL_CONTEXT:
+                tables = context_obj.get("tables", []) if isinstance(context_obj, dict) else []
+                row_table = next((table for table in reversed(tables) if table.get("rows")), None)
+                if row_table is not None:
+                    row_table["rows"].pop()
+                elif tables and any(len(table.get("schema", "")) > 120 for table in tables):
+                    table = max(tables, key=lambda item: len(item.get("schema", "")))
+                    table["schema"] = table.get("schema", "")[:max(120, len(table.get("schema", "")) // 2)]
+                elif tables:
+                    tables.pop()
+                else:
+                    raise ValueError("Task alone exceeds the model context window.")
+                user_prompt = encode_prompt()
+                user_tokens = self._llm.tokenize(user_prompt.encode("utf-8"), add_bos=False)
             response = self._llm.create_chat_completion(
                 messages=[{"role": "system", "content": self._system_prompt},
                           {"role": "user", "content": user_prompt}],

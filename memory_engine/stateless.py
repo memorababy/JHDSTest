@@ -180,7 +180,7 @@ def _model_context(db: sqlite3.Connection, task: str) -> str:
     payload = {"dialect":"sqlite","tables":tables,
                "note":"Bounded relevant-row sample; original SQL bytes are preserved separately."}
     encoded = json.dumps(payload,ensure_ascii=False,separators=(",",":"),default=str)
-    while len(encoded) > 2400:
+    while len(encoded) > 1200:
         removable = next((table for table in reversed(tables) if table["rows"]), None)
         if removable is not None:
             removable["rows"].pop()
