@@ -358,3 +358,13 @@ def test_context_picker_prioritizes_matching_user_and_key_rows() -> None:
         assert rows[0]["value"] == "Python"
     finally:
         db.close()
+
+
+
+def test_model_context_budget_leaves_room_for_rows_and_generation() -> None:
+    from memory_engine.config import MODEL_CONTEXT, MODEL_MAX_TOKENS
+    from memory_engine.llm import SYSTEM_PROMPT
+
+    assert MODEL_CONTEXT == 2048
+    assert MODEL_MAX_TOKENS + 96 < MODEL_CONTEXT
+    assert len(SYSTEM_PROMPT) <= 1450
