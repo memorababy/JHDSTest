@@ -111,6 +111,12 @@ def _loopback_only(self,address):
         return _original(self,address)
     raise OSError('outbound network disabled during inference')
 socket.socket.connect=_loopback_only
+_original_getaddrinfo=socket.getaddrinfo
+def _loopback_dns(host,*args,**kwargs):
+    if host in ('127.0.0.1','::1','localhost'):
+        return _original_getaddrinfo(host,*args,**kwargs)
+    raise OSError('outbound DNS disabled during inference')
+socket.getaddrinfo=_loopback_dns
 import uvicorn
 uvicorn.run('memory_engine.server:app',host='127.0.0.1',port={port},workers=1,access_log=False,log_level='error')
 """
