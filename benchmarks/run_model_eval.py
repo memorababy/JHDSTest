@@ -6,7 +6,7 @@ from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 import httpx,psutil
-from memory_engine.config import MODEL_PATH,TOKENIZER_PATH
+from memory_engine.config import MODEL_PATH
 ROOT=Path(__file__).resolve().parents[1]
 CASES=json.loads((ROOT/"benchmarks/sql_memory_cases.json").read_text(encoding="utf-8"))
 HOLDOUT=json.loads((ROOT/"benchmarks/holdout_sql_memory_cases.json").read_text(encoding="utf-8"))
@@ -253,8 +253,7 @@ def main():
     peak_mb=peak[0]/(1024*1024)
     report={
       "model":{"name":"Qwen3-0.6B-Q4_0","license":"Apache-2.0","weights_path":str(MODEL_PATH.relative_to(ROOT)),
-        "weights_bytes":MODEL_PATH.stat().st_size,"tokenizer_path":str(TOKENIZER_PATH.relative_to(ROOT)),
-        "tokenizer_bytes":TOKENIZER_PATH.stat().st_size,
+        "weights_bytes":MODEL_PATH.stat().st_size,"tokenizer_source":"embedded in GGUF; llama.cpp native tokenizer",
         "before_model":{"name":"Qwen2.5-Coder-0.5B-Instruct-Q4_0","accuracy":"9/30",
           "average_100_request_latency_ms":3632.51,"peak_rss_mb":843.4}},
       "accuracy_30":{"cases":len(CASES),"passed":acc,"failed":len(CASES)-acc,"score":round(acc/len(CASES),4),"details":accuracy},
