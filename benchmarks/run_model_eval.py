@@ -224,7 +224,7 @@ def main():
                 parts=attachments(r);passed,failures=score(case,parts["memory.sql"],parts["memory.json"])
                 holdout.append({"id":case["id"],"passed":passed,"elapsed_ms":round(elapsed,2),"failures":failures})
             sizes=[("1KB",1_000),("10KB",10_000),("100KB",100_000)]
-            by_size={name:[] for name,_ in sizes};response_sizes={name:[] for name,_ in sizes}
+            by_size={name:[] for name,_ in sizes};response_sizes={name:[] for name,_ in sizes};output_sql_sizes={name:[] for name,_ in sizes}
             marker_sql="JHDSTEST_SQL_MARKER_"+uuid.uuid4().hex
             marker_task="JHDSTEST_TASK_MARKER_"+uuid.uuid4().hex
             workload=[]
@@ -261,6 +261,7 @@ def main():
                 else:
                     try:
                         parts=attachments(r)
+                        output_sql_sizes[name].append(len(parts["memory.sql"]))
                         if not parts["memory.sql"].startswith(payload):
                             failures.append("original SQL bytes were rewritten")
                         effect=sqlite_effects(parts["memory.sql"])
@@ -307,7 +308,8 @@ def main():
         except subprocess.TimeoutExpired:proc.kill();proc.wait(timeout=10)
         reader.join(timeout=2)
     acc=sum(x["passed"] for x in accuracy);hold=sum(x["passed"] for x in holdout)
-    timing={name:{**stats(vals),"input_sql_bytes":size,"output_sql_bytes":size,
+    timing={name:{**stats(vals),"input_sql_bytes":size,
+                  "output_sql_bytes_min":min(output_sql_sizes[name]),"output_sql_bytes_max":max(output_sql_sizes[name]),
                   "multipart_response_min_bytes":min(response_sizes[name]),
                   "multipart_response_max_bytes":max(response_sizes[name])}
             for (name,size),vals in ((item,by_size[item[0]]) for item in sizes)}
