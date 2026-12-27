@@ -11,7 +11,7 @@ from .stateless import process_request
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Process one SQL memory request with the bundled local model.")
+    parser = argparse.ArgumentParser(description="Process one SQL memory request with a local GGUF model.", formatter_class=argparse.ArgumentDefaultsHelpFormatter, epilog="Set MEMORY_MODEL_PATH to select another local GGUF. CLI output files are written to the selected paths; the HTTP no-persistence guarantee does not apply to CLI output files.")
     parser.add_argument("--sql", required=True, type=Path, help="Input SQL file")
     parser.add_argument("--task", required=True, help="Task instruction")
     parser.add_argument("--sql-out", type=Path, default=Path("memory.sql"), help="Output SQL file")
