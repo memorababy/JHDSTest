@@ -33,18 +33,15 @@ jobs:
       - name: Install Hugging Face download client
         if: steps.assets.outputs.present != 'true'
         run: python -m pip install --upgrade "huggingface_hub==2.8.0"
-      - name: Download pinned Qwen3 weights and tokenizer
+      - name: Download pinned Qwen3 weights
         if: steps.assets.outputs.present != 'true'
         run: |
           mkdir -p models/llm
           hf download ggml-org/Qwen3-0.6B-GGUF Qwen3-0.6B-Q4_0.gguf --revision a41486f827d17edd055fe6b3b0ba3f8d427c0519 --local-dir models/llm
-          hf download Qwen/Qwen3-0.6B tokenizer.json --revision 16706fc57485378d4ffaf54139b29ccc66ae08fa --local-dir models/llm
           mv models/llm/Qwen3-0.6B-Q4_0.gguf models/llm/qwen3-0.6b-q4_0.gguf
           test "$(stat -c%s models/llm/qwen3-0.6b-q4_0.gguf)" -eq 428970080
-          test "$(stat -c%s models/llm/tokenizer.json)" -gt 10000000
           echo "da2572f16c06133561ce56accaa822216f2391ef4d37fba427801cd6736417d4  models/llm/qwen3-0.6b-q4_0.gguf" | sha256sum -c -
-          echo "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4  models/llm/tokenizer.json" | sha256sum -c -
-          stat -c "%n %s bytes" models/llm/qwen3-0.6b-q4_0.gguf models/llm/tokenizer.json
+          stat -c "%n %s bytes" models/llm/qwen3-0.6b-q4_0.gguf
       - name: Commit model assets with Git LFS
         if: steps.assets.outputs.present != 'true'
         run: |
@@ -53,7 +50,7 @@ jobs:
           git lfs track "models/**/*.gguf"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .gitattributes models/llm/qwen3-0.6b-q4_0.gguf models/llm/tokenizer.json
+          git add .gitattributes models/llm/qwen3-0.6b-q4_0.gguf
           git add -u models/llm/
           git commit -m "Bundle offline Qwen3 model assets"
           git fetch origin "${GITHUB_REF_NAME}"

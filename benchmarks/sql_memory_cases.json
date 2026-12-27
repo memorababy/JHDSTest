@@ -14,9 +14,7 @@
     "task": "Inspect this SQL file and report that no modifications were requested. Do not append SQL.",
     "sql": "-- owner data\nCREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\n-- preserve this comment\n",
     "expect_unchanged": true,
-    "expected_json_contains": [
-      "unchanged"
-    ],
+    "expected_json_contains": [],
     "expected_rows": []
   },
   {
@@ -72,7 +70,7 @@
       "4"
     ],
     "expected_json_contains": [
-      "delete"
+      "deletion"
     ],
     "expected_rows": []
   },

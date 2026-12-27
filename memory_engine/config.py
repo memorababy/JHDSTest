@@ -4,9 +4,9 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_PATH = PROJECT_ROOT / "models/llm/qwen3-0.6b-q4_0.gguf"
 MODEL_CONTEXT = 1024
-MODEL_BATCH = 32
+MODEL_BATCH = 128
 MODEL_MAX_TOKENS = 128
-MODEL_THREADS = min(4, max(1, os.cpu_count() or 1))
+MODEL_THREADS = min(8, max(1, os.cpu_count() or 1))
 MODEL_LOCK_TIMEOUT_SECONDS = 15.0
 MAX_SQL_BYTES = 110_000_000
 MAX_TASK_CHARS = 1_600
