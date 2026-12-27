@@ -64,9 +64,12 @@ def build_sql_from_actions(actions: list[dict[str, Any]], dialect: str | None = 
             values = action.get("values")
             if not isinstance(values, dict) or not values: raise ValueError("INSERT requires values.")
             values = dict(values)
-            if table == '"memories"' and "updated_at" not in values: values["updated_at"] = "__CURRENT_TIMESTAMP__"
+            auto_timestamp = table == '"memories"' and "updated_at" not in values
             cols = list(values)
-            rendered = ["CURRENT_TIMESTAMP" if values[k] == "__CURRENT_TIMESTAMP__" else _literal(values[k]) for k in cols]
+            rendered = [_literal(values[k]) for k in cols]
+            if auto_timestamp:
+                cols.append("updated_at")
+                rendered.append("CURRENT_TIMESTAMP")
             statements.append("INSERT INTO " + table + " (" + ", ".join(_ident(k) for k in cols) + ") VALUES (" + ", ".join(rendered) + ");")
         elif op == "update":
             values = action.get("values")
@@ -89,6 +92,7 @@ def build_sql_from_actions(actions: list[dict[str, Any]], dialect: str | None = 
             if not isinstance(cols, list) or not cols: raise ValueError("CREATE TABLE requires columns.")
             defs = []
             for col in cols:
+                if not isinstance(col, dict): raise ValueError("Invalid CREATE TABLE column.")
                 name, typ = _ident(col.get("name")), str(col.get("type", "TEXT")).upper()
                 if typ not in _ALLOWED_SQL_TYPES: raise ValueError("Unsupported SQL column type.")
                 definition = name + " " + typ
@@ -102,9 +106,11 @@ def build_sql_from_actions(actions: list[dict[str, Any]], dialect: str | None = 
             statements.append("ALTER TABLE " + table + " ADD COLUMN " + name + " " + typ + ";")
         elif op == "create_index":
             cols = action.get("columns")
-            if not isinstance(cols, list) or not cols: raise ValueError("CREATE INDEX requires columns.")
+            if not isinstance(cols, list) or not cols or any(not isinstance(c, str) for c in cols):
+                raise ValueError("CREATE INDEX requires column names.")
+            quoted_cols = [_ident(c) for c in cols]
             name = action.get("name") or ("idx_" + action["table"] + "_" + "_".join(cols))
-            statements.append("CREATE INDEX " + _ident(name) + " ON " + table + " (" + ", ".join(_ident(c) for c in cols) + ");")
+            statements.append("CREATE INDEX " + _ident(name) + " ON " + table + " (" + ", ".join(quoted_cols) + ");")
         elif op == "drop_table":
             statements.append("DROP TABLE " + table + ";")
         else: raise ValueError("Unsupported structured action operation: " + op)

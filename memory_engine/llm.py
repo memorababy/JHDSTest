@@ -29,8 +29,8 @@ SYSTEM_PROMPT = (
     "For duplicate cleanup preserve the lowest id. Read/list/count/recall/summarize tasks use actions=[]. "
     "No-change tasks use actions=[]. Never invent unavailable facts. "
     "Represent schema changes as structured schema operations. JSON contains only supported facts. "
-    "Example insert: {\\"actions\\":[{\\"operation\\":\\"insert\\",\\"table\\":\\"memories\\",\\"values\\":{\\"user_id\\":\\"u17\\",\\"key\\":\\"preference.theme\\",\\"value\\":\\"dark mode\\"}}],\\"json_result\\":{\\"value\\":\\"dark mode\\"}}. "
-    "Example update: {\\"actions\\":[{\\"operation\\":\\"update\\",\\"table\\":\\"memories\\",\\"values\\":{\\"value\\":\\"green\\"},\\"where\\":[{\\"column\\":\\"user_id\\",\\"operator\\":\\"=\\",\\"value\\":\\"u17\\"},{\\"column\\":\\"key\\",\\"operator\\":\\"=\\",\\"value\\":\\"favorite.color\\"}]}],\\"json_result\\":{\\"value\\":\\"green\\"}}. /no_think"
+    'Example insert: {"actions":[{"operation":"insert","table":"memories","values":{"user_id":"u17","key":"preference.theme","value":"dark mode"}}],"json_result":{"value":"dark mode"}}. '
+    'Example update: {"actions":[{"operation":"update","table":"memories","values":{"value":"green"},"where":[{"column":"user_id","operator":"=","value":"u17"},{"column":"key","operator":"=","value":"favorite.color"}]}],"json_result":{"value":"green"}}. /no_think'
 )
 
 class ModelBusyError(RuntimeError):
@@ -55,6 +55,7 @@ class LocalMemoryModel:
     def generate(self, task: str, sql_context: str, dialect: str | None = None) -> dict[str, Any]:
         if not self._lock.acquire(timeout=MODEL_LOCK_TIMEOUT_SECONDS):
             raise ModelBusyError("The local model is busy; retry after the current request completes.")
+        user_tokens: list[int] = []
         try:
             context_obj = json.loads(sql_context)
             user_payload = {"task": task, "sql_dialect": dialect or "sqlite", "sql_context": context_obj}

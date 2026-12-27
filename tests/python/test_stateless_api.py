@@ -7,6 +7,7 @@ from email import policy
 from email.parser import BytesParser
 
 import pytest
+import sqlglot
 
 from memory_engine.stateless import append_sql_without_rewriting, build_multipart_response, build_sql_from_actions, validate_sql_in_memory
 
@@ -227,7 +228,7 @@ def test_structured_update_requires_scoped_where_and_escapes_identifiers() -> No
         "where": [{"column": "user_id", "operator": "=", "value": "u17"},
                   {"column": "key", "operator": "=", "value": "note"}],
     }])
-    assert sql.count(";") == 2
+    assert len(sqlglot.parse(sql, read="sqlite")) == 1
     assert "x''; DROP TABLE memories;--" in sql
 
 
