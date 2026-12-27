@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from email import policy
 from email.parser import BytesParser
 
@@ -267,3 +268,23 @@ def test_structured_duplicate_cleanup_preserves_lowest_id_per_user() -> None:
         b"INSERT INTO memories VALUES(3,'u99','tag','a','t3');"
         + sql.encode()
     )
+
+def test_duplicate_cleanup_keeps_lowest_id_and_does_not_touch_other_users() -> None:
+    sql = build_sql_from_actions([{
+        "operation": "delete_duplicates", "table": "memories",
+        "partition_by": ["user_id", "key", "value"], "preserve_column": "id",
+        "where": [{"column": "user_id", "operator": "=", "value": "u17"}],
+    }])
+    db = sqlite3.connect(":memory:")
+    try:
+        db.executescript(
+            "CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT);"
+            "INSERT INTO memories VALUES(1,'u17','tag','a','t1');"
+            "INSERT INTO memories VALUES(2,'u17','tag','a','t2');"
+            "INSERT INTO memories VALUES(3,'u99','tag','a','t3');"
+            + sql
+        )
+        rows = db.execute("SELECT id,user_id,key,value FROM memories ORDER BY id").fetchall()
+        assert rows == [(1, "u17", "tag", "a"), (3, "u99", "tag", "a")]
+    finally:
+        db.close()
