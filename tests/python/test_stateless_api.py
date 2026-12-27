@@ -288,3 +288,14 @@ def test_duplicate_cleanup_keeps_lowest_id_and_does_not_touch_other_users() -> N
         assert rows == [(1, "u17", "tag", "a"), (3, "u99", "tag", "a")]
     finally:
         db.close()
+
+
+def test_structured_create_table_compiles_column_constraints() -> None:
+    sql = build_sql_from_actions([{
+        "operation": "create_table", "table": "archive",
+        "columns": [
+            {"name": "id", "type": "INTEGER", "primary_key": True},
+            {"name": "payload", "type": "TEXT", "nullable": False},
+        ],
+    }])
+    validate_sql_in_memory(sql.encode())
