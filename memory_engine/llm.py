@@ -75,6 +75,8 @@ class LocalMemoryModel:
                     table["schema"] = table.get("schema", "")[:max(120, len(table.get("schema", "")) // 2)]
                 elif tables:
                     tables.pop()
+                elif isinstance(context_obj, dict) and isinstance(context_obj.get("sql_text"), str) and len(context_obj["sql_text"]) > 200:
+                    context_obj["sql_text"] = context_obj["sql_text"][:max(200, len(context_obj["sql_text"]) // 2)]
                 else:
                     raise ValueError("Task alone exceeds the model context window.")
                 user_prompt = encode_prompt()
@@ -108,8 +110,15 @@ class LocalMemoryModel:
                     self._llm._input_ids[prefix_len:] = 0
                     self._llm._requires_eval = True
                 else:
-                    self._llm.reset()
+                    try:
+                        self._llm._ctx.kv_cache_seq_rm(-1, 0, -1)
+                    finally:
+                        self._llm.reset()
             except Exception:
+                try:
+                    self._llm._ctx.kv_cache_seq_rm(-1, 0, -1)
+                except Exception:
+                    pass
                 self._llm.reset()
             self._lock.release()
 
