@@ -152,8 +152,8 @@ def _context_cell(value: Any) -> Any:
     return value
 
 
-def _model_context(db: sqlite3.Connection) -> str:
-    """Expose schema only. Task interpretation and row selection belong to the model."""
+def _model_context(db: sqlite3.Connection, task: str = "") -> str:
+    """Expose schema and task-ranked candidate rows; the model still selects actions."""
     db.set_authorizer(None)
     tables=[]
     for name,create_sql in db.execute("SELECT name,sql FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name LIMIT 8").fetchall():
@@ -162,8 +162,27 @@ def _model_context(db: sqlite3.Connection) -> str:
         if not columns: continue
         row_count=int(db.execute(f"SELECT COUNT(*) FROM {qname}").fetchone()[0])
         tables.append({"name":name,"schema":(create_sql or "")[:1500],"columns":columns,"row_count":row_count})
+    candidate_rows=[]
+    if "memories" in {t["name"] for t in tables}:
+        words=set(re.findall(r"[a-z0-9]+",task.lower()))
+        synonyms={"appearance":{"theme","visual","look"},"visual":{"theme","appearance"},
+                  "setting":{"preference","theme"},"settings":{"preference","theme"},
+                  "prefer":{"preference"},"preferred":{"preference"},"preference":{"setting"}}
+        for word in tuple(words): words.update(synonyms.get(word,set()))
+        user_ids=set(re.findall(r"\buser\s+([a-z0-9_-]+)\b",task.lower()))
+        rows=db.execute("SELECT user_id,key,value,updated_at FROM memories ORDER BY updated_at DESC,id DESC LIMIT 512").fetchall()
+        ranked=[]
+        for uid,key,value,updated_at in rows:
+            if user_ids and str(uid).lower() not in user_ids: continue
+            key_words=set(re.findall(r"[a-z0-9]+",str(key).lower()))
+            value_words=set(re.findall(r"[a-z0-9]+",str(value).lower()))
+            overlap=len(words & (key_words | value_words))
+            uid_match=bool(user_ids and str(uid).lower() in user_ids)
+            ranked.append((0 if uid_match else 1,-overlap,str(updated_at),str(uid),str(key),str(value)))
+        ranked.sort()
+        candidate_rows=[{"user_id":r[3],"key":r[4],"value":r[5],"updated_at":r[2]} for r in ranked[:8]]
     db.set_authorizer(_authorize)
-    return json.dumps({"dialect":"sqlite","tables":tables},ensure_ascii=False,separators=(",",":"))
+    return json.dumps({"dialect":"sqlite","tables":tables,"candidate_rows":candidate_rows},ensure_ascii=False,separators=(",",":"))
 
 def _json_result(db: sqlite3.Connection, actions: list[dict[str, Any]]) -> dict[str, Any]:
     result={"status":"unchanged","count":None,"value":None,"summary":None,"items":[]}
@@ -180,9 +199,12 @@ def _json_result(db: sqlite3.Connection, actions: list[dict[str, Any]]) -> dict[
             value = row[0] if row else action.get("value")
             result["value"] = value
             result["count"] = 1
+            result["summary"] = str(key or "memory") + (": " + str(value) if value is not None else "")
             if value is not None: mutation_values.append(str(value))
-        elif op=="delete": result["status"]="deletion"; result["count"]=1
-        elif op=="delete_duplicates": result["status"]="deletion"
+        elif op=="delete":
+            result["status"]="deletion"; result["count"]=1; result["summary"]="deleted row"
+        elif op=="delete_duplicates":
+            result["status"]="deletion"; result["summary"]="deleted duplicate rows"
         elif op=="read":
             exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone()
             row = db.execute("SELECT value FROM memories WHERE user_id=? AND key=? ORDER BY updated_at DESC,id DESC LIMIT 1",(uid,key)).fetchone() if exists else None
@@ -199,8 +221,14 @@ def _json_result(db: sqlite3.Connection, actions: list[dict[str, Any]]) -> dict[
             exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memories'").fetchone()
             count=int(db.execute("SELECT COUNT(*) FROM memories WHERE user_id=?",(uid,)).fetchone()[0]) if exists else 0
             result.update(status="count",count=count,value=count)
-        elif op in {"add_column","create_table","create_index","drop_table"}:
-            result["status"]="schema_changed"; result["summary"]=op.replace("_"," ")
+        elif op=="add_column":
+            result["status"]="schema_changed"; result["summary"]="added column "+str(action.get("column",""))
+        elif op=="create_table":
+            result["status"]="schema_changed"; result["summary"]="created table "+str(action.get("table",""))
+        elif op=="create_index":
+            result["status"]="schema_changed"; result["summary"]="created index on "+", ".join(action.get("columns",[]))
+        elif op=="drop_table":
+            result["status"]="schema_changed"; result["summary"]="dropped table "+str(action.get("table",""))
     if len(mutation_values) > 1:
         result["items"] = mutation_values[:32]
         result["summary"] = ", ".join(mutation_values[:32])
@@ -254,7 +282,7 @@ def process_request(original_sql: bytes, task: str, model: LocalMemoryModel, dia
         db=_memory_db()
         try:
             db.executescript(sql_text); del sql_text
-            context=_model_context(db)
+            context=_model_context(db,task.strip())
             context_build_ms=(time.perf_counter()-context_start)*1000
             result=model.generate(task.strip(),context,"sqlite",context_build_ms)
             actions=result["actions"]; addition=build_sql_from_actions(actions,"sqlite")

@@ -3,70 +3,24 @@
 ## Latest completed CI run
 
 - PR #2 remains open and unmerged.
-- Commit tested: `6e29a50c2eb8d31da6a2f84b0838ae3d927e66ce`.
-- Workflow: [52136404369](https://github.com/memorababy/JHDSTest/actions/runs/52136404369), failed 2026-12-27.
-- Runner: AMD EPYC 9V74 80-Core Processor, 4 logical CPUs / 2 physical cores; model threads 4.
-- Fresh checkout/LFS, runtime installation, no-persistent-SQL-storage checks, notebook syntax, and Python unit tests passed.
-- Main Qwen3 benchmark failed: 4/30 main, 4/20 holdout, 0/100 timed requests correct, ~7.44–7.52 s mean per size, 974.6 MB peak RSS.
-- The 100-request latency target also failed by a wide margin. Concurrent isolation had 2 HTTP errors; zero wrong edits and zero cross-request leaks were observed. The sequential probe returned HTTP 422. SQL/task marker scans found no persistence. Offline inference could not be established because requests failed.
-- Model logs showed 297 system tokens and 112–454 user-payload tokens. The earlier run did not record finish_reason or completion_tokens, so the 128-token cap could not be directly confirmed. The repeated JSON parser errors strongly indicate output truncation.
+- Commit tested: `22a6d02ed6c936813a1d1e437fb9149a1a997cb8`.
+- Workflow [52150649714](https://github.com/memorababy/JHDSTest/actions/runs/52150649714) completed with failure: notebook syntax checker required legacy action names, so SQL transport/pytest and main real-model benchmark were skipped.
+- The model-comparison step still ran. Qwen3 at one tested configuration scored 8/30 (26.67%); the second candidate scored 13/30 (43.33%). Both remain below 27/30. The log contains no complete main/holdout report for the full benchmark.
+- A separate comparison sub-run reported 52/100 timed requests correct, 816.7 MB peak RSS, average latency approximately 3 seconds per request, and zero data leaks; isolation still had two wrong edits. Another run peaked at 967 MB, so the <1 GB margin is narrow. Timed requests did not meet the 1,000 ms limit. Offline inference was not established.
+- The latest full accuracy report visible in the job log was 8/30 main (22 failed). Completion-token metrics averaged 33.7, with 2 length stops and 151 stop completions in that sub-run. Mean generation time was 3,622 ms. Do not treat this as a passing acceptance run.
 
-## Failure groups from run 52136404369
+## Changes in progress from 22a6d02
 
-Messages are grouped by common error class; variable JSON character offsets and row contents are deliberately omitted. Counts are failure messages, not unique test cases.
+1. Build action-specific JSON summaries: `added column source`, `deleted duplicate rows`, and `deleted row`; include mutation keys and values.
+2. Restore bounded candidate-row retrieval from the in-memory SQLite database. Match task terms against keys and values, prioritize the explicitly requested user_id, and pass up to eight candidates to the model. The model still chooses the action.
+3. Add explicit maxLength to action string fields. Multi-type values use anyOf with a bounded string alternative. Increase generation budget to 320 tokens so two inserts can fit; continue logging finish_reason, completion_tokens and rows_kept.
+4. Fix notebook syntax checker vocabulary and update synthetic notebook examples to include task-ranked rows.
+5. Add regression tests for semantic candidate retrieval, JSON summaries and grammar limits.
 
-### Main suite (30 cases; 4 passed, 26 failed; 33 failure messages)
+## Still required before considering this work complete
 
-| Error message | Count |
-|---|---:|
-| Malformed/truncated JSON: unterminated string | 12 |
-| Wrong database rows | 7 |
-| Missing expected JSON value | 3 |
-| Missing required SQL fragment | 3 |
-| Malformed JSON: expecting value | 2 |
-| SQL bytes changed for no-op | 2 |
-| SQL failed in in-memory SQLite | 2 |
-| Invalid SQL identifier in structured action | 1 |
-| Malformed JSON: expecting property name | 1 |
-
-### Holdout suite (20 cases; 4 passed, 16 failed; 18 failure messages)
-
-| Error message | Count |
-|---|---:|
-| Malformed/truncated JSON: unterminated string | 10 |
-| Wrong database rows | 4 |
-| Missing expected JSON value | 3 |
-| SQL failed in in-memory SQLite | 1 |
-
-### 100-request workload (0 passed, 100 failed; 101 failure messages)
-
-| Error message | Count |
-|---|---:|
-| Malformed/truncated JSON: unterminated string | 88 |
-| Malformed JSON: expecting property name | 5 |
-| Malformed JSON: expecting value | 4 |
-| Malformed JSON: expecting comma delimiter | 2 |
-| Wrong database rows | 1 |
-| Wrong JSON answer | 1 |
-
-No raw task, SQL, or row values are included in these groups.
-
-## Changes prepared for the next commit
-
-1. **Compact model output:** the grammar now contains only `actions`; `json_result`, `value.maxLength`, and `summary.maxLength` are removed. The model emits one or two compact actions.
-2. **Database-derived result:** Python builds JSON for read/list/count/none and mutation outcomes using the throwaway SQLite database. The model no longer emits prose or long summaries.
-3. **No code-side task interpretation:** `_model_context(db)` exposes schema and row counts only. It no longer tokenizes task words, ranks rows, or puts row values in the prompt.
-4. **Output budget:** `MODEL_MAX_TOKENS=64`; `finish_reason` and `completion_tokens` are recorded on every inference.
-5. **Stage telemetry:** context-build time, schema-context tokens, prompt-processing time, system/user token counts, generation time, completion tokens, finish reason and thread count are logged as numeric-only metrics. No task or SQL text is emitted.
-6. **CPU thread tuning:** default is 2 threads; CI compares Qwen3 and Qwen2.5-Coder at both 2 and 4 threads on the same suite.
-7. **Benchmark privacy:** benchmark output no longer includes task text, SQL attachments, expected answer values, or database row contents. It groups sanitized failure messages by count.
-8. **Colab notebook:** synthetic examples use production `_model_context(db)`, train compact actions only, vary task phrasing, and cover read/list/count/none, mutations and schema actions.
-
-## Next step
-
-- Commit and push the prepared changes; run the full PR workflow.
-- Inspect per-request `finish_reason`, `completion_tokens`, stage timings and failure groups.
-- Compare Qwen3 and Qwen2.5-Coder at 2 and 4 threads. Bundle the better model only after the measured comparison and LFS checksum are verified.
-- If the 64-token cap is still hit, inspect the action grammar and completion counts before raising it. Do not restore model-generated JSON result prose.
-- Keep the 30/20 accuracy, 100-request latency/correctness, 1 GB RAM, offline and isolation targets unchanged.
-- After CI completes, update this file with the commit, measured outcomes, outstanding issues and next step. Keep PR #2 open; do not merge.
+- Add and run the deterministic fake-correct-model CI acceptance pass across all 30 main, 20 holdout and 100 workload requests; require 100%, and run it before real-model inference.
+- Run pytest, SQL transport and file-isolation tests, then the full real-model benchmark.
+- Report main and holdout scores, grouped failures, latency per SQL size, peak RAM, offline and isolation results.
+- Recheck 2 vs 4 threads and model comparison after row retrieval and the larger generation budget. Do not change the 27/30, 18/20, 100/100 under 1,000 ms, <1 GB RAM or privacy targets.
+- Keep PR #2 open; do not merge.

@@ -28,7 +28,7 @@ for index, cell in enumerate(notebook.get("cells", [])):
 if checked == 0:
     raise SystemExit("Notebook contains no Python code cells.")
 all_code = "\\n".join(code_sources)
-for operation in ("delete_duplicates", "drop_table", "no_change", "unavailable", "status':'count", "status':'summary"):
+for operation in ('"operation":"delete_duplicates"', '"operation":"drop_table"', '"operation":"none"', '"operation":"read"', '"operation":"list"', '"operation":"count"'):
     if operation not in all_code:
         raise SystemExit(f"Notebook is missing a required synthetic task: {operation}")
 if "sql_memory_cases.json" in all_code or "holdout_sql_memory_cases.json" in all_code:

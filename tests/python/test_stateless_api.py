@@ -319,15 +319,19 @@ def test_structured_drop_table_compiles_safely() -> None:
     )
 
 
-def test_model_context_contains_schema_but_never_reads_task_or_rows():
+def test_model_context_ranks_user_rows_and_resolves_semantic_key_terms():
     db = sqlite3.connect(":memory:")
     try:
         db.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT)")
-        db.execute("INSERT INTO memories(user_id,key,value,updated_at) VALUES('u17','secret.key','secret.value','2026-01-01')")
-        context = json.loads(_model_context(db))
+        db.executemany("INSERT INTO memories(user_id,key,value,updated_at) VALUES(?,?,?,?)", [
+            ("u17","preference.theme","dark","2026-01-01"),
+            ("u99","preference.theme","light","2026-01-02"),
+            ("u17","city","Singapore","2026-01-03")])
+        context = json.loads(_model_context(db, "For user u17, what visual appearance setting do they prefer?"))
         assert context["tables"][0]["columns"] == ["id","user_id","key","value","updated_at"]
-        assert "rows" not in context["tables"][0]
-        assert "secret.value" not in json.dumps(context)
+        assert context["candidate_rows"][0]["user_id"] == "u17"
+        assert context["candidate_rows"][0]["key"] == "preference.theme"
+        assert len(context["candidate_rows"]) == 2
     finally:
         db.close()
 
@@ -365,3 +369,25 @@ def test_model_context_budget_leaves_room_for_rows_and_generation() -> None:
     assert MODEL_CONTEXT == 1024
     assert MODEL_MAX_TOKENS + 32 < MODEL_CONTEXT
     assert len(SYSTEM_PROMPT) <= 900
+
+
+def test_json_result_summaries_include_action_specific_words():
+    from memory_engine.stateless import _json_result
+    db=sqlite3.connect(":memory:")
+    try:
+        db.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT)")
+        assert "added column source" in _json_result(db,[{"operation":"add_column","column":"source"}])["summary"]
+        assert "duplicate" in _json_result(db,[{"operation":"delete_duplicates"}])["summary"]
+        assert "delete" in _json_result(db,[{"operation":"delete"}])["summary"]
+    finally:
+        db.close()
+
+
+def test_action_string_fields_have_explicit_grammar_limits():
+    schema=MODEL_RESPONSE_SCHEMA["properties"]["actions"]["items"]["anyOf"]
+    for branch in schema:
+        for name, field in branch["properties"].items():
+            if name=="value":
+                assert any(option.get("type")=="string" and option.get("maxLength")==256 for option in field["anyOf"])
+            elif field.get("type")=="string":
+                assert field.get("maxLength",0)>0
