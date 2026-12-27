@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_PATH = PROJECT_ROOT / "models/llm/qwen3-0.6b-q4_0.gguf"
-TOKENIZER_PATH = PROJECT_ROOT / "models/llm/tokenizer.json"
 MODEL_CONTEXT = 1024
 MODEL_BATCH = 32
 MODEL_MAX_TOKENS = 128
