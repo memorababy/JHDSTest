@@ -181,6 +181,13 @@ sock = socket.socket()
 try:
     socket.getaddrinfo("example.com", 443)
 except OSError:
+    pass
+else:
+    raise SystemExit(1)
+sock = socket.socket()
+try:
+    sock.connect(("203.0.113.1", 9))
+except OSError:
     raise SystemExit(0)
 raise SystemExit(1)
 """
