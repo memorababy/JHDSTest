@@ -219,7 +219,7 @@ def test_structured_insert_compiles_quoted_values_without_model_sql() -> None:
 
 
 def test_structured_update_requires_scoped_where_and_escapes_identifiers() -> None:
-    with pytest.raises(ValueError, match="WHERE"):
+    with pytest.raises(ValueError, match="scoped"):
         build_sql_from_actions([{
             "operation": "update", "table": "memories",
             "values": {"value": "changed"}, "where": [],
