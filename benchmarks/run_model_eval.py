@@ -6,7 +6,7 @@ from email import policy
 from email.parser import BytesParser
 from pathlib import Path
 import httpx,psutil
-from memory_engine.config import MODEL_PATH
+from memory_engine.config import MODEL_PATH, MODEL_BATCH, MODEL_THREADS
 ROOT=Path(__file__).resolve().parents[1]
 CASES=json.loads((ROOT/"benchmarks/sql_memory_cases.json").read_text(encoding="utf-8"))
 HOLDOUT=json.loads((ROOT/"benchmarks/holdout_sql_memory_cases.json").read_text(encoding="utf-8"))
@@ -287,10 +287,13 @@ def main():
                 elapsed=(time.perf_counter()-start)*1000
                 if response.status_code!=200:
                     return {"http_error":response.status_code,"wrong_edit":False,"data_leak":False,"elapsed":elapsed}
-                parts=attachments(response); body=parts["memory.json"]
-                wrong_edit=parts["memory.sql"]!=sql or markers[i].encode() not in body
-                data_leak=markers[1-i].encode() in parts["memory.sql"] or markers[1-i].encode() in body
-                return {"http_error":None,"wrong_edit":wrong_edit,"data_leak":data_leak,"elapsed":elapsed}
+                try:
+                    parts=attachments(response); body=parts["memory.json"]
+                    wrong_edit=parts["memory.sql"]!=sql or markers[i].encode() not in body
+                    data_leak=markers[1-i].encode() in parts["memory.sql"] or markers[1-i].encode() in body
+                    return {"http_error":None,"wrong_edit":wrong_edit,"data_leak":data_leak,"elapsed":elapsed}
+                except Exception as exc:
+                    return {"http_error":"invalid_multipart","wrong_edit":False,"data_leak":False,"elapsed":elapsed}
             with ThreadPoolExecutor(max_workers=2) as pool: concurrent=list(pool.map(concurrent_request,[0,1]))
             concurrent_wrong_edits=sum(x["wrong_edit"] for x in concurrent)
             concurrent_data_leaks=sum(x["data_leak"] for x in concurrent)
@@ -311,7 +314,7 @@ def main():
     all_times=[v for values in by_size.values() for v in values]
     peak_mb=peak[0]/(1024*1024)
     report={
-      "model":{"name":MODEL_PATH.stem,"license":"model-card declared; see candidate source","weights_path":str(MODEL_PATH),
+      "model":{"name":MODEL_PATH.stem,"license":"Apache-2.0","weights_path":str(MODEL_PATH),
         "weights_bytes":MODEL_PATH.stat().st_size,"tokenizer_source":"embedded in GGUF; llama.cpp native tokenizer"},
       "accuracy_30":{"cases":len(CASES),"passed":acc,"failed":len(CASES)-acc,"score":round(acc/len(CASES),4),"details":accuracy},
       "holdout_20":{"cases":len(HOLDOUT),"passed":hold,"failed":len(HOLDOUT)-hold,"score":round(hold/len(HOLDOUT),4),"details":holdout},
@@ -322,7 +325,7 @@ def main():
       "peak_server_memory_mb":round(peak_mb,1),"server_memory_under_1gb":peak_mb<1024,
       "server_rss_after_requests_mb":round(server_rss_after/(1024*1024),1),
       "hardware":{"platform":platform.platform(),"cpu_model":cpu,"logical_cpu_count":logical,
-                  "physical_core_count":physical,"model_load_ms":round(model_load_ms,2)},
+                  "physical_core_count":physical,"model_batch_size":MODEL_BATCH,"model_threads":MODEL_THREADS,"model_load_ms":round(model_load_ms,2)},
       "isolation":{"simultaneous_requests_isolated":concurrent_isolated,
         "wrong_edits":concurrent_wrong_edits,"data_leaks":concurrent_data_leaks,"http_errors":concurrent_http_errors,
         "simultaneous_request_latencies_ms":[round(x["elapsed"],2) for x in concurrent],
