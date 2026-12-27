@@ -214,11 +214,14 @@ def _model_context(db: sqlite3.Connection, task: str) -> str:
         removable = next((table for table in reversed(tables) if table["rows"]), None)
         if removable is not None:
             removable["rows"].pop()
-        elif len(tables) > 1:
-            tables.pop()
         elif tables:
-            tables[0]["schema"] = tables[0]["schema"][:400]
-            tables[0]["indexes"] = []
+            table = max(tables, key=lambda item: len(item.get("schema", "")))
+            if len(table.get("schema", "")) > 120:
+                table["schema"] = table["schema"][:max(120, len(table["schema"]) // 2)]
+            elif len(tables) > 1:
+                tables.pop()
+            else:
+                tables.clear()
         else:
             break
         encoded = json.dumps(payload,ensure_ascii=False,separators=(",",":"),default=str)
