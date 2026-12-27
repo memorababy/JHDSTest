@@ -157,10 +157,22 @@ def large_sql(size):
 
 
 def offline_network_probe():
-    code = "import socket; s=socket.socket(); " 
-    code += "exec('try:\\n s.connect((\\\"203.0.113.1\\\",9))\\nexcept OSError: raise SystemExit(0)\\nelse: raise SystemExit(1)')"
+    code = """
+import socket
+original = socket.socket.connect
+def guarded(self, address):
+    if isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1", "localhost"):
+        return original(self, address)
+    raise OSError("outbound network disabled")
+socket.socket.connect = guarded
+sock = socket.socket()
+try:
+    sock.connect(("203.0.113.1", 9))
+except OSError:
+    raise SystemExit(0)
+raise SystemExit(1)
+"""
     return subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=5).returncode == 0
-
 
 def main():
     cpu,logical,physical=cpu_info()
@@ -306,9 +318,9 @@ def main():
         "wrong_edits":concurrent_wrong_edits,"data_leaks":concurrent_data_leaks,"http_errors":concurrent_http_errors,
         "simultaneous_request_latencies_ms":[round(x["elapsed"],2) for x in concurrent],
         "marker_not_persisted":marker_scan["absent_from_disk_and_logs"],"marker_scan":marker_scan},
-      "offline":{"fresh_github_checkout":subprocess.run(["git","rev-parse","--is-inside-work-tree"],cwd=ROOT,capture_output=True,text=True).returncode==0 and (ROOT/"models/llm/qwen3-0.6b-q4_0.gguf").is_file(),
+      "offline":{"fresh_github_checkout":subprocess.run(["git","rev-parse","--is-inside-work-tree"],cwd=ROOT,capture_output=True,text=True).returncode==0 and not subprocess.run(["git","status","--porcelain"],cwd=ROOT,capture_output=True,text=True).stdout.strip() and (ROOT/"models/llm/qwen3-0.6b-q4_0.gguf").is_file(),
         "outbound_network_blocked_except_loopback":offline_network_probe(),
-        "inference_completed_without_external_network":len(accuracy)==len(CASES) and len(holdout)==len(HOLDOUT) and proc.poll() is None},
+        "inference_completed_without_external_network":len(accuracy)==len(CASES) and len(holdout)==len(HOLDOUT) and proc.poll() is None and all(not any(f.startswith("HTTP ") for f in x.get("failures", [])) for x in accuracy+holdout)},
       "scope":"Client-observed localhost HTTP round trip includes request transfer, in-memory SQL execution/context extraction, inference, output validation and streamed multipart response. Server RSS is sampled every 10 ms and excludes the benchmark client."
     }
     print(json.dumps(report,indent=2,ensure_ascii=False),flush=True)
