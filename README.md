@@ -25,7 +25,7 @@ A local-model SQL memory service. Each request supplies its current SQL file and
 
 Model cards: [Qwen2.5-Coder](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF), [SmolLM2](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF), [Qwen3](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF), [Qwen2.5-1.5B](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF).
 
-The 1,000 ms and 1 GB requirements are acceptance tests, not claims. CI runs 30 fixed SQL cases plus 20 held-out cases and 100 mixed insert/update/delete/read HTTP requests split across 1 KB, 10 KB and 100 KB SQL files. The benchmark checks each returned SQL state and JSON answer, scans SQL and task markers for persistence, and reports concurrent wrong edits separately from cross-request data leaks. CI also reruns the same suite against Qwen2.5-Coder-0.5B and SmolLM2-360M.
+The 1,000 ms and 1 GB requirements are acceptance tests, not claims. CI runs 30 fixed SQL cases plus 20 held-out cases and 100 mixed insert/update/delete/read HTTP requests split across 1 KB, 10 KB and 100 KB SQL files. The benchmark checks each returned SQL state and JSON answer, scans SQL and task markers for persistence, probes a subsequent clean request for prior-request state, and reports concurrent wrong edits separately from cross-request data leaks. CI also reruns the same suite against Qwen2.5-Coder-0.5B and SmolLM2-360M.
 
 ## Fresh clone and setup
 
