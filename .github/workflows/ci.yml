@@ -51,10 +51,23 @@ jobs:
         run: |
           set -o pipefail
           python benchmarks/run_model_eval.py | tee model-benchmark.json
+      - name: Compare Qwen2.5-Coder and SmolLM2 on the same acceptance suite
+        if: always()
+        env:
+          PYTHONPATH: .
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade "huggingface_hub==2.8.0"
+          mkdir -p "$RUNNER_TEMP/model-candidates/qwen25" "$RUNNER_TEMP/model-candidates/smollm"
+          hf download Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF qwen2.5-coder-0.5b-instruct-q4_0.gguf --local-dir "$RUNNER_TEMP/model-candidates/qwen25"
+          hf download HuggingFaceTB/SmolLM2-360M-Instruct-GGUF smollm2-360m-instruct-q8_0.gguf --local-dir "$RUNNER_TEMP/model-candidates/smollm"
+          python benchmarks/compare_models.py --qwen25 "$RUNNER_TEMP/model-candidates/qwen25/qwen2.5-coder-0.5b-instruct-q4_0.gguf" --smollm "$RUNNER_TEMP/model-candidates/smollm/smollm2-360m-instruct-q8_0.gguf" | tee model-comparison.json
       - name: Upload measured model report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: stateless-memory-model-benchmark
-          path: model-benchmark.json
+          path: |
+            model-benchmark.json
+            model-comparison.json
           if-no-files-found: ignore
