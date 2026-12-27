@@ -49,7 +49,7 @@ The installer detects AVX, AVX2, FMA and F16C separately, disables AVX-512, and 
 stateless-memory --sql ./current-memory.sql --task "Remember that user u17 prefers dark mode" --sql-out ./next-memory.sql --json-out ./result.json --dialect sqlite
 ```
 
-The CLI deliberately writes outputs to paths supplied by the caller. The no-persistence guarantee applies to HTTP request handling.
+The CLI deliberately writes output files: by default memory.sql and memory.json in the current directory, overridable with --sql-out and --json-out. The no-persistence guarantee applies to HTTP request handling, not CLI output files. Set MEMORY_MODEL_PATH to evaluate a different local GGUF.
 
 ## HTTP server
 
