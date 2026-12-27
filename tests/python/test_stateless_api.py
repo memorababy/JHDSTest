@@ -393,3 +393,21 @@ def test_action_string_fields_have_explicit_grammar_limits():
                 assert field.get("maxLength",0)>0
             elif "enum" in field:
                 assert field.get("type")=="string" and field.get("maxLength",0)>=max(len(v) for v in field["enum"])
+
+
+def test_model_context_filters_user_in_sql_before_row_limit():
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT)")
+        db.executemany(
+            "INSERT INTO memories(user_id,key,value,updated_at) VALUES(?,?,?,?)",
+            [(f"u{i}", "noise", f"noise-{i}", f"2026-12-{(i % 28) + 1:02d}") for i in range(600)]
+            + [("u-target", "preference.theme", "dark", "2020-01-01")],
+        )
+        context = json.loads(_model_context(db, "What visual appearance setting did user u-target prefer?"))
+        assert context["candidate_rows"] == [{
+            "user_id": "u-target", "key": "preference.theme",
+            "value": "dark", "updated_at": "2020-01-01",
+        }]
+    finally:
+        db.close()

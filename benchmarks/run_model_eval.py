@@ -422,6 +422,27 @@ def main():
     def failure_groups(items):
         counts = Counter(message for item in items for message in item.get("failures", []))
         return [{"message":message,"count":count} for message,count in counts.most_common()]
+    operation_groups = {
+        "insert": {"insert-preference","insert-entity","insert-relation","insert-location","insert-event","insert-pet","second-user","multi-insert","project-relation","timestamped-memory","holdout-insert-language","holdout-insert-employer","holdout-insert-interest","holdout-multi-insert","holdout-insert-event"},
+        "update": {"update-preference","update-contact","correct-memory","holdout-update-city","holdout-correct-food","holdout-update-theme"},
+        "delete": {"delete-forgotten","holdout-delete-note"},
+        "delete_duplicates": {"delete-duplicate","holdout-delete-duplicate"},
+        "read": {"retrieve-exact","retrieve-semantic","latest-conflict","isolate-user-query","query-latest","query-date","holdout-query-city","holdout-latest-city","holdout-appointment"},
+        "list": {"summarize","list-keys","holdout-list-keys","holdout-summary"},
+        "count": {"query-count","holdout-count"},
+        "none": {"noop-simple","noop-comments","unsupported-noop","preserve-noop-quoted","holdout-unknown","holdout-noop-format"},
+        "schema": {"add-column","create-index","holdout-add-source","holdout-index"},
+    }
+    report["accuracy_by_operation"] = {}
+    for operation, ids in operation_groups.items():
+        main_items = [item for item in accuracy if item["id"] in ids]
+        hold_items = [item for item in holdout if item["id"] in ids]
+        combined = main_items + hold_items
+        report["accuracy_by_operation"][operation] = {
+            "main": {"passed": sum(x["passed"] for x in main_items), "cases": len(main_items)},
+            "holdout": {"passed": sum(x["passed"] for x in hold_items), "cases": len(hold_items)},
+            "combined": {"passed": sum(x["passed"] for x in combined), "cases": len(combined)},
+        }
     report["failure_groups"] = {
         "main": failure_groups(accuracy),
         "holdout": failure_groups(holdout),

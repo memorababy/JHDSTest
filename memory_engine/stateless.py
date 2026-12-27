@@ -170,7 +170,17 @@ def _model_context(db: sqlite3.Connection, task: str = "") -> str:
                   "prefer":{"preference"},"preferred":{"preference"},"preference":{"setting"}}
         for word in tuple(words): words.update(synonyms.get(word,set()))
         user_ids=set(re.findall(r"\buser(?:_id)?\s+([a-z0-9_-]+)\b",task.lower()))
-        rows=db.execute("SELECT user_id,key,value,updated_at FROM memories ORDER BY updated_at DESC,id DESC LIMIT 512").fetchall()
+        if user_ids:
+            placeholders=",".join("?" for _ in user_ids)
+            rows=db.execute(
+                "SELECT user_id,key,value,updated_at FROM memories "
+                f"WHERE lower(user_id) IN ({placeholders}) ORDER BY updated_at DESC,id DESC LIMIT 512",
+                tuple(uid.lower() for uid in sorted(user_ids)),
+            ).fetchall()
+        else:
+            rows=db.execute(
+                "SELECT user_id,key,value,updated_at FROM memories ORDER BY updated_at DESC,id DESC LIMIT 512"
+            ).fetchall()
         ranked=[]
         for uid,key,value,updated_at in rows:
             if user_ids and str(uid).lower() not in user_ids: continue

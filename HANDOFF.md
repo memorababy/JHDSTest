@@ -1,38 +1,29 @@
 # Handoff
 
-## Latest completed CI run
+## Latest CI and status
 
 - PR #2 remains open and unmerged.
-- Commit tested: `b35bc0200f32a4ce4ed0fc7fe5ee15267b0dc0c3`.
-- Workflow [52163413710](https://github.com/memorababy/JHDSTest/actions/runs/52163413710) completed with failure. Fresh-clone/LFS checks, notebook syntax, and all Python tests passed.
-- The new fake-model acceptance gate failed in its oracle setup with an `IndexError`: the fake model tried to select a stored row for a no-op case whose expected JSON value was `unchanged`. No fake-model accuracy result was produced. The real-model benchmark was correctly skipped.
-- The independent Qwen2.5-Coder/Qwen3 comparison still ran because its condition allowed execution after earlier failures; it completed successfully. The same four-way candidate comparison on `ddad612` is recorded below.
-- No production acceptance claim is made from this run.
+- Starting point: `b1adadb24b5cea396325d69c161b8d974b6a4708`.
+- CI [52168951936](https://github.com/memorababy/JHDSTest/actions/runs/52168951936) passed all 58 Python tests but failed the previous keyword-guessing fake model at `list-keys`. It did not reach real-model benchmark.
+- Earlier model comparison on `ddad612`: Qwen2.5-Coder at 15/30 main, 10/20 holdout, 839.7 MB peak RAM and 3.18–3.57s average HTTP latency at 2 threads; Qwen3 at 9/30, 8/20, 983.2 MB. Neither met targets.
+- Qwen2.5-Coder GGUF is not currently in repository LFS; the only bundled LFS asset is Qwen3. The candidate model binary was fetched inside the prior comparison job only. The repository connector cannot upload an LFS object. Do not switch the offline default to an absent model file or claim Qwen2.5 is bundled. It needs an LFS upload before default selection.
 
-## Latest model comparison (commit ddad612)
+## Changes from b1adadb
 
-- Qwen3 at 2 threads: 9/30 main, 8/20 holdout, 983.2 MB peak RSS, mean generation 4,335 ms.
-- Qwen2.5-Coder at 2 threads: 15/30 main, 10/20 holdout, 48/100 timed requests correct, 839.7 MB peak RSS, mean generation 3,420 ms.
-- Qwen3 at 4 threads: 9/30 main, 8/20 holdout, 985.9 MB peak RSS, mean generation 4,575 ms.
-- Qwen2.5-Coder at 4 threads: 15/30 main, 10/20 holdout, 837.4 MB peak RSS, mean generation 3,636 ms.
-- Qwen2.5-Coder at 2 threads average request latency: 1KB 3,568.56 ms (p95 4,522.94); 10KB 3,521.29 ms (p95 4,798.49); 100KB 3,184.25 ms (p95 3,858.80).
-- Qwen2.5-Coder 2-thread failure groups: main: wrong database rows 12, missing expected JSON value 8, SQL bytes changed for no-op 4, missing required SQL fragment 2, HTTP 422 1; holdout: wrong database rows 7, missing expected JSON value 6, SQL bytes changed for no-op 2, missing required SQL fragment 1, missing expected index 1; workload: wrong database rows 44, wrong JSON answer 42.
-- Qwen3 2-thread failure groups: main: missing expected JSON value 14, missing required SQL fragment 7, wrong database rows 6, HTTP 422 7; holdout: missing expected JSON value 8, wrong database rows 4, HTTP 422 1, missing expected index 1; workload: wrong database rows 37, wrong JSON answer 53, HTTP 422 2.
-- Neither candidate meets 27/30 main, 18/20 holdout, 100/100 under 1,000 ms, or the offline-inference acceptance check. Qwen2.5-Coder has better accuracy and lower memory, but is not acceptance-ready.
+1. Replaced keyword-guessing fake-model evaluator with the user's explicit per-case oracle actions, including all 30 main, 20 holdout and 100 mixed-size requests.
+2. Candidate retrieval now filters explicit user IDs in SQLite SQL before LIMIT 512, rather than selecting the newest 512 globally then filtering in Python. Added a regression test with 600 newer distractor rows and an older target row.
+3. Cache now retains only the fixed ChatML system prefix. After generation, request-specific KV tokens are removed and stale token IDs zeroed; next prompt can reuse the prefix.
+4. Prompt tokenization and prompt evaluation are measured separately from token generation. Metrics include rows_kept, finish_reason and completion_tokens.
+5. Generation cap reduced to 128. finish_reason=length is treated as truncation, not a valid answer.
+6. Added generic short examples to the system prompt and operation-type accuracy reporting.
+7. Updated Colab fine-tuning base model to Qwen2.5-Coder-0.5B-Instruct. Fine-tuning is still experimental.
 
-## Implemented changes
+## Required validation and next work
 
-1. JSON summaries include action-specific terms and mutation keys/values.
-2. In-memory candidate-row retrieval matches task terms against keys/values, prioritizes explicit user IDs, and sends up to eight candidate rows to the model. The model still selects the action.
-3. Action strings have grammar bounds, including a bounded string alternative for multi-type values; the generation budget is 320 tokens. Logs include finish_reason, completion_tokens and rows_kept.
-4. Notebook checker and row-aware synthetic training examples are updated.
-5. Scoped UPDATE rejects an explicitly empty WHERE clause. The system prompt is under the existing character budget.
-6. Enum-backed string fields are explicitly typed and bounded.
-
-## Pending validation
-
-- Correct the fake oracle no-op path and rerun it until it reports 30/30, 20/20 and 100/100.
-- The CI model comparison now runs only after all preceding gates pass, avoiding wasted inference on failing commits.
-- After fake gate passes, run the real-model benchmark and report full main/holdout accuracy, grouped failures, latency, RAM, offline and isolation results.
-- Keep all acceptance targets unchanged. Do not bundle a model until it passes.
+- CI must pass the exact oracle fake run: 30/30, 20/20, 100/100. The fake runner stubs only the model; it exercises production process_request and SQL compilation/execution.
+- Then run real Qwen3 acceptance and report main/holdout, per-operation accuracy, 100-request correctness, latency and peak RAM.
+- Test prompt-cache reuse by confirming system prefix tokens are retained while no user/task/SQL tokens remain in KV state after each call. Verify two consecutive distinct requests.
+- Compare 128-token cut-off counts, prompt processing vs generation timings, and example-prompt effect. Keep finish_reason counts in reports.
+- Acceptance remains unchanged: >=27/30 main, >=18/20 holdout, 100/100 under 1,000 ms, RAM <1 GB, fresh-clone offline, zero leaks/persistence.
+- Qwen2.5-Coder remains preferred candidate based on measured relative accuracy/RAM, but cannot become default until the actual GGUF is uploaded to LFS and offline fresh-clone checks pass.
 - Keep PR #2 open; do not merge.

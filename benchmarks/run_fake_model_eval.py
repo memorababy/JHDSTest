@@ -1,7 +1,5 @@
 """Oracle-backed deterministic fake-model acceptance run through process_request."""
 from __future__ import annotations
-import re, sqlite3
-from collections import Counter
 from memory_engine.stateless import process_request
 from benchmarks.run_model_eval import CASES, HOLDOUT, SCHEMA, score, sqlite_effects
 
@@ -11,57 +9,75 @@ class FakeCorrectModel:
         if task not in self.actions: raise AssertionError("No oracle action registered for task")
         return {"actions":self.actions[task]}
 
-def actions_for_case(case):
-    task=case["task"]; low=task.lower()
-    match=re.search(r"\buser(?:_id)?\s+([a-z0-9_-]+)",low)
-    uid=match.group(1) if match else (case.get("expected_rows") or [["",""]])[0][0]
-    db=sqlite3.connect(":memory:")
-    try:
-        db.executescript(case["sql"])
-        names={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        before=db.execute("SELECT user_id,key,value FROM memories ORDER BY id").fetchall() if "memories" in names else []
-        after=[tuple(r) for r in case.get("expected_rows",[])]
-        if "duplicate" in low: return [{"operation":"delete_duplicates","user_id":uid}]
-        if case.get("expected_columns"):
-            existing={r[1] for r in db.execute("PRAGMA table_info(memories)")}
-            col=next(x for x in case["expected_columns"] if x not in existing)
-            return [{"operation":"add_column","table":"memories","column":col,"type":"TEXT"}]
-        if case.get("expected_index_columns"):
-            return [{"operation":"create_index","table":"memories","columns":case["expected_index_columns"]}]
-        parts=[x.lower() for x in case.get("expected_sql_contains",[])]
-        if "insert" in parts:
-            return [{"operation":"insert","user_id":r[0],"key":r[1],"value":r[2]} for r in (Counter(after)-Counter(before)).elements()]
-        if "update" in parts:
-            for old in before:
-                new=next((r for r in after if r[:2]==old[:2] and r[2]!=old[2]),None)
-                if new:return [{"operation":"update","user_id":new[0],"key":new[1],"value":new[2]}]
-        if "delete" in parts:
-            row=next(iter((Counter(before)-Counter(after)).elements()))
-            id_match=re.search(r"\bid\s+(\d+)",low)
-            return [{"operation":"delete","user_id":row[0],"id":int(id_match.group(1))}] if id_match else [{"operation":"delete","user_id":row[0],"key":row[1]}]
-        if case.get("expected_columns") is not None and "create" in parts:
-            table=re.search(r"table\s+([A-Za-z_][A-Za-z0-9_]*)",task,re.I).group(1)
-            return [{"operation":"create_table","table":table,"columns":[{"name":"id","type":"INTEGER","primary_key":True},{"name":"payload","type":"TEXT"}]}]
-        if "drop" in low:
-            table=re.search(r"table\s+([A-Za-z_][A-Za-z0-9_]*)",task,re.I).group(1)
-            return [{"operation":"drop_table","table":table}]
-        if "count" in low:return [{"operation":"count","user_id":uid}]
-        if "list" in low or "summarize" in low:return [{"operation":"list","user_id":uid,"field":"key" if "key" in low else "value"}]
-        expected=[str(x).lower() for x in case.get("expected_json_contains",[])]
-        if any(w in low for w in ("unknown","unavailable","missing")) or "unavailable" in expected:
-            return [{"operation":"none","status":"unavailable"}]
-        if "unchanged" in expected or "no_change" in expected:
-            return [{"operation":"none","status":"unchanged"}]
-        if not after:
-            return [{"operation":"none","status":"unchanged"}]
-        if expected:
-            row=next((r for r in after if any(w in str(r[2]).lower() for w in expected)),after[0])
-            return [{"operation":"read","user_id":row[0],"key":row[1]}]
-        return [{"operation":"none","status":"unchanged"}]
-    finally: db.close()
+def _insert(u, k, v): return {"operation": "insert", "user_id": u, "key": k, "value": v}
+def _update(u, k, v): return {"operation": "update", "user_id": u, "key": k, "value": v}
+def _read(u, k): return {"operation": "read", "user_id": u, "key": k}
+def _list(u, field): return {"operation": "list", "user_id": u, "field": field}
+def _delete(u, row_id): return {"operation": "delete", "user_id": u, "id": row_id}
+def _dedupe(u): return {"operation": "delete_duplicates", "user_id": u}
+def _count(u): return {"operation": "count", "user_id": u}
+
+_UNCHANGED = {"operation": "none", "status": "unchanged"}
+_UNAVAILABLE = {"operation": "none", "status": "unavailable"}
+_ADD_SOURCE = {"operation": "add_column", "table": "memories", "column": "source", "type": "TEXT"}
+_INDEX = {"operation": "create_index", "table": "memories", "columns": ["user_id", "key"]}
+
+# The correct actions for every acceptance case, written out by case id (no guessing).
+ACTIONS = {
+    "noop-simple": [_UNCHANGED],
+    "noop-comments": [_UNCHANGED],
+    "insert-preference": [_insert("u17", "preference.theme", "dark mode")],
+    "update-preference": [_update("u17", "preference.theme", "dark")],
+    "delete-forgotten": [_delete("u17", 4)],
+    "retrieve-exact": [_read("u17", "preference.theme")],
+    "retrieve-semantic": [_read("u17", "preference.theme")],
+    "summarize": [_list("u17", "value")],
+    "latest-conflict": [_read("u17", "city")],
+    "insert-entity": [_insert("u17", "pet", "Milo")],
+    "insert-relation": [_insert("u17", "employer", "Acme Robotics")],
+    "insert-location": [_insert("u17", "city", "Singapore")],
+    "insert-event": [_insert("u17", "appointment", "dentist 2026-12-30")],
+    "insert-pet": [_insert("u17", "pet.cat", "Nori")],
+    "isolate-user-query": [_read("u17", "city")],
+    "second-user": [_insert("u99", "preference.layout", "compact")],
+    "update-contact": [_update("u17", "contact.email", "sara@example.com")],
+    "query-latest": [_read("u17", "employer")],
+    "multi-insert": [_insert("u17", "favorite.color", "blue"), _insert("u17", "favorite.food", "ramen")],
+    "add-column": [_ADD_SOURCE],
+    "create-index": [_INDEX],
+    "delete-duplicate": [_dedupe("u17")],
+    "correct-memory": [_update("u17", "favorite.color", "green")],
+    "project-relation": [_insert("u17", "project", "Project Atlas")],
+    "query-date": [_read("u17", "appointment")],
+    "list-keys": [_list("u17", "key")],
+    "unsupported-noop": [_UNAVAILABLE],
+    "query-count": [_count("u17")],
+    "timestamped-memory": [_insert("u17", "job.started", "2026-12-01 at Acme")],
+    "preserve-noop-quoted": [_UNCHANGED],
+    "holdout-query-city": [_read("u21", "city")],
+    "holdout-insert-language": [_insert("u21", "language", "Python")],
+    "holdout-update-city": [_update("u21", "city", "Tokyo")],
+    "holdout-delete-note": [_delete("u21", 7)],
+    "holdout-correct-food": [_update("u21", "favorite.food", "coffee")],
+    "holdout-insert-employer": [_insert("u21", "employer", "Northwind")],
+    "holdout-insert-interest": [_insert("u21", "interest", "astronomy")],
+    "holdout-list-keys": [_list("u21", "key")],
+    "holdout-latest-city": [_read("u21", "city")],
+    "holdout-appointment": [_read("u21", "appointment")],
+    "holdout-summary": [_list("u21", "value")],
+    "holdout-unknown": [_UNAVAILABLE],
+    "holdout-multi-insert": [_insert("u21", "language", "Python"), _insert("u21", "editor", "Vim")],
+    "holdout-delete-duplicate": [_dedupe("u21")],
+    "holdout-update-theme": [_update("u21", "preference.theme", "dark")],
+    "holdout-count": [_count("u21")],
+    "holdout-insert-event": [_insert("u21", "appointment", "Dentist 2026-12-30")],
+    "holdout-add-source": [_ADD_SOURCE],
+    "holdout-index": [_INDEX],
+    "holdout-noop-format": [_UNCHANGED],
+}
 
 def main():
-    oracle={c["task"]:actions_for_case(c) for c in CASES+HOLDOUT}
+    oracle={c["task"]:ACTIONS[c["id"]] for c in CASES+HOLDOUT}
     model=FakeCorrectModel(oracle)
     for label,cases in (("main",CASES),("holdout",HOLDOUT)):
         passed=0
