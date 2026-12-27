@@ -413,6 +413,12 @@ def main():
         "inference_completed_without_external_network":offline_inference_ok},
       "scope":"Client-observed localhost HTTP round trip includes request transfer, in-memory SQL execution/context extraction, inference, output validation and streamed multipart response. Server RSS is sampled every 10 ms and excludes the benchmark client."
     }
+    # Emit numeric-only prompt-shape diagnostics captured from every inference.
+    # No task text, SQL, row values, or request identifiers are written to CI logs.
+    context_metrics = [line.strip() for line in logs if line.startswith("MODEL_CONTEXT_METRICS ")]
+    for metric_index, metric in enumerate(context_metrics, 1):
+        print(f"MODEL_CONTEXT_CASE {metric_index} {metric}", flush=True)
+    print(f"MODEL_CONTEXT_CASE_COUNT {len(context_metrics)}", flush=True)
     print(json.dumps(report,indent=2,ensure_ascii=False),flush=True)
     if os.environ.get("MEMORY_BENCHMARK_NO_FAIL") == "1":
         return

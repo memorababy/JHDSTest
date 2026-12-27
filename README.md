@@ -18,9 +18,9 @@ A local-model SQL memory service. Each request supplies its current SQL file and
 
 | Candidate | Quantized size | License | SQL/coding fit | Evidence |
 |---|---:|---|---|---|
-| Qwen2.5-Coder-0.5B-Instruct Q4_0 | 428,730,240 bytes | Apache-2.0 | Code-specialized | Measured baseline: 9/30, 3,632.51 ms average, 843.4 MB peak RSS |
-| SmolLM2-360M-Instruct Q8_0 | 386 MB | Apache-2.0 | Small general instruction model | Added to the same-suite CI comparison; result is published as an artifact |
-| Qwen3-0.6B Q4_0 | 428,970,080 bytes | Apache-2.0 | Newer instruction-following and coding/reasoning | Selected for real retest; CI publishes measured results |
+| Qwen2.5-Coder-0.5B-Instruct Q4_0 | 428,730,240 bytes | Apache-2.0 | Code-specialized | CI comparison: 8/30 main, 4/20 holdout, 3,028–3,033 ms average, 832.1 MB peak RSS; 0/100 mixed requests correct |
+| SmolLM2-360M-Instruct Q8_0 | 386 MB | Apache-2.0 | Small general instruction model | CI comparison: 0/30 main, 0/20 holdout, 5,552–5,616 ms average, 589.9 MB peak RSS; 0/100 mixed requests correct |
+| Qwen3-0.6B Q4_0 | 428,970,080 bytes | Apache-2.0 | Newer instruction-following and coding/reasoning | CI at 2,048 context: 4/30 main, 4/20 holdout, 8,126–8,166 ms average, 1,086.8 MB peak RSS; fails RAM and latency |
 | Qwen2.5-1.5B-Instruct Q2_K | 753 MB | Apache-2.0 | Larger general model, aggressively quantized | More compute/RAM; Q4_0 weights alone exceed 1 GB |
 
 Model cards: [Qwen2.5-Coder](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF), [SmolLM2](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF), [Qwen3](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF), [Qwen2.5-1.5B](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF).

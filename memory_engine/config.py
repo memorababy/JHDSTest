@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_PATH = Path(os.environ.get("MEMORY_MODEL_PATH", str(PROJECT_ROOT / "models/llm/qwen3-0.6b-q4_0.gguf")))
-MODEL_CONTEXT = 2048
+MODEL_CONTEXT = 1024
 MODEL_BATCH = 128
 MODEL_MAX_TOKENS = 128
 MODEL_THREADS = min(8, max(1, os.cpu_count() or 1))
