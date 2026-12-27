@@ -61,7 +61,6 @@ class LocalMemoryModel:
             user_tokens = self._llm.tokenize(user_prompt.encode("utf-8"), add_bos=False)
             if len(self._system_tokens) + len(user_tokens) + MODEL_MAX_TOKENS + 96 > MODEL_CONTEXT:
                 raise ValueError("Task and relevant SQL context exceed the model context window.")
-            self._llm.reset()
             response = self._llm.create_chat_completion(
                 messages=[{"role": "system", "content": self._system_prompt},
                           {"role": "user", "content": user_prompt}],
@@ -75,8 +74,25 @@ class LocalMemoryModel:
                 raise ValueError("The model response has invalid field types.")
             return payload
         finally:
-            # The fixed instruction-token cache is immutable; clear all request-specific KV state.
-            self._llm.reset()
+            # Preserve only the immutable system/chat prefix in KV; evict task, SQL and output tokens.
+            try:
+                used = self._llm._input_ids[:self._llm.n_tokens].tolist()
+                needle = list(user_tokens)
+                prefix_len = -1
+                if needle:
+                    for pos in range(0, len(used) - len(needle) + 1):
+                        if used[pos:pos + len(needle)] == needle:
+                            prefix_len = pos
+                            break
+                if prefix_len >= 0:
+                    self._llm._ctx.kv_cache_seq_rm(-1, prefix_len, -1)
+                    self._llm.n_tokens = prefix_len
+                    self._llm._input_ids[prefix_len:] = 0
+                    self._llm._requires_eval = True
+                else:
+                    self._llm.reset()
+            except Exception:
+                self._llm.reset()
             self._lock.release()
 
     def close(self) -> None:
