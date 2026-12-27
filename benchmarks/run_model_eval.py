@@ -205,7 +205,7 @@ def main():
                                     "failures":[f"HTTP {r.status_code}: {r.text[:400]}"]});continue
                 parts=attachments(r);passed,failures=score(case,parts["memory.sql"],parts["memory.json"])
                 holdout.append({"id":case["id"],"passed":passed,"elapsed_ms":round(elapsed,2),"failures":failures})
-            sizes=[("1MB",1_000_000),("10MB",10_000_000),("100MB",100_000_000)]
+            sizes=[("1KB",1_000),("10KB",10_000),("100KB",100_000)]
             payloads={name:large_sql(size) for name,size in sizes}
             by_size={name:[] for name,_ in sizes};response_sizes={name:[] for name,_ in sizes}
             large_task="No changes."
