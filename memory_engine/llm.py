@@ -56,6 +56,7 @@ class LocalMemoryModel:
         if not self._lock.acquire(timeout=MODEL_LOCK_TIMEOUT_SECONDS):
             raise ModelBusyError("The local model is busy; retry after the current request completes.")
         user_tokens: list[int] = []
+        prompt_token_count = 0
         try:
             context_obj = json.loads(sql_context)
             user_payload = {"task": task, "sql_dialect": dialect or "sqlite", "sql_context": context_obj}
@@ -87,6 +88,7 @@ class LocalMemoryModel:
                 temperature=0.0, top_p=1.0, top_k=1, repeat_penalty=1.0,
                 max_tokens=MODEL_MAX_TOKENS,
                 response_format={"type": "json_object", "schema": MODEL_RESPONSE_SCHEMA})
+            prompt_token_count = int(response.get("usage", {}).get("prompt_tokens", 0))
             payload = json.loads(response["choices"][0]["message"]["content"])
             if not isinstance(payload, dict) or set(payload) != {"actions", "json_result"}:
                 raise ValueError("The model response does not match the structured-action schema.")
