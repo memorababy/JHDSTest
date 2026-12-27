@@ -249,3 +249,21 @@ def test_structured_actions_reject_unsafe_identifiers_and_types() -> None:
     with pytest.raises(ValueError, match="type"):
         build_sql_from_actions([{"operation": "add_column", "table": "memories",
                                  "column": "x", "type": "TEXT); DROP TABLE users;--"}])
+
+
+def test_structured_duplicate_cleanup_preserves_lowest_id_per_user() -> None:
+    sql = build_sql_from_actions([{
+        "operation": "delete_duplicates", "table": "memories",
+        "partition_by": ["user_id", "key", "value"], "preserve_column": "id",
+        "where": [{"column": "user_id", "operator": "=", "value": "u17"}],
+    }])
+    assert "DELETE FROM" in sql
+    assert "GROUP BY" in sql
+    assert "MIN(" in sql
+    validate_sql_in_memory(
+        b"CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT);"
+        b"INSERT INTO memories VALUES(1,'u17','tag','a','t1');"
+        b"INSERT INTO memories VALUES(2,'u17','tag','a','t2');"
+        b"INSERT INTO memories VALUES(3,'u99','tag','a','t3');"
+        + sql.encode()
+    )

@@ -87,6 +87,20 @@ def build_sql_from_actions(actions: list[dict[str, Any]], dialect: str | None = 
             if table == '"memories"' and ("user_id" not in where_columns or not ({"key", "id"} & where_columns)):
                 raise ValueError("Memory DELETE must be scoped by user_id and key or id.")
             statements.append("DELETE FROM " + table + " WHERE " + _where_clause(where) + ";")
+        elif op == "delete_duplicates":
+            partition = action.get("partition_by")
+            preserve = _ident(action.get("preserve_column", "id"))
+            where = action.get("where")
+            where_columns = {item.get("column") for item in where if isinstance(item, dict)} if isinstance(where, list) else set()
+            if not isinstance(partition, list) or not partition or any(not isinstance(c, str) for c in partition):
+                raise ValueError("DELETE_DUPLICATES requires partition_by column names.")
+            if table == '"memories"' and "user_id" not in where_columns:
+                raise ValueError("Memory duplicate cleanup must be scoped by user_id.")
+            scope = _where_clause(where)
+            groups = ", ".join(_ident(c) for c in partition)
+            statements.append("DELETE FROM " + table + " WHERE " + scope + " AND " + preserve +
+                " NOT IN (SELECT MIN(" + preserve + ") FROM " + table + " WHERE " + scope +
+                " GROUP BY " + groups + ");")
         elif op == "create_table":
             cols = action.get("columns")
             if not isinstance(cols, list) or not cols: raise ValueError("CREATE TABLE requires columns.")
