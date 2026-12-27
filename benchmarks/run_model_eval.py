@@ -208,36 +208,68 @@ def main():
             sizes=[("1KB",1_000),("10KB",10_000),("100KB",100_000)]
             payloads={name:large_sql(size) for name,size in sizes}
             by_size={name:[] for name,_ in sizes};response_sizes={name:[] for name,_ in sizes}
-            large_task="No changes."
-            marker="JHDSTEST_EPHEMERAL_"+uuid.uuid4().hex
+            marker_sql="JHDSTEST_SQL_MARKER_"+uuid.uuid4().hex
+            marker_task="JHDSTEST_TASK_MARKER_"+uuid.uuid4().hex
+            workload=[]
             for i in range(100):
-                name,_=sizes[i%3];payload=payloads[name];start=time.perf_counter()
-                headers={"x-memory-task":large_task,"x-sql-dialect":"sqlite","content-type":"application/sql"}
-                if i==99:headers["x-test-marker"]=marker
-                r=client.post(base+"/memory",content=payload,headers=headers)
+                name,size=sizes[i%3]; op=i%4; user=f"u{i+3000}"; seed=f"seed-{i}"
+                base_sql=(SCHEMA+"\\n"+f"INSERT INTO memories VALUES (1,'{user}','seed','{seed}','2026-01-01');\\n").encode()
+                sql_marker=marker_sql.encode() if i==99 else b""
+                prefix=base_sql+b"-- "+sql_marker
+                payload=prefix+b"x"*(size-len(prefix)-1)+b"\\n"
+                if len(payload)!=size: raise AssertionError("Timed SQL payload size mismatch.")
+                task_marker=(" "+marker_task) if i==99 else ""
+                if op==0:
+                    task=f"Remember for user {user} that language is Python. Store key language and value Python.{task_marker}"
+                    expected=[[user,"seed",seed],[user,"language","Python"]]; expected_json="python"
+                elif op==1:
+                    task=f"Update user {user} key seed from {seed} to revised-{i}.{task_marker}"
+                    expected=[[user,"seed",f"revised-{i}"]]; expected_json=f"revised-{i}"
+                elif op==2:
+                    task=f"Delete only key seed for user {user}. Report deletion.{task_marker}"
+                    expected=[]; expected_json="deletion"
+                else:
+                    task=f"Read the seed value for user {user} and return it in JSON without changing SQL.{task_marker}"
+                    expected=[[user,"seed",seed]]; expected_json=seed
+                workload.append((name,payload,task,expected,expected_json))
+            for name,payload,task,expected,expected_json in workload:
+                start=time.perf_counter()
+                r=client.post(base+"/memory",content=payload,headers={"x-memory-task":task,"x-sql-dialect":"sqlite","content-type":"application/sql"})
                 elapsed=(time.perf_counter()-start)*1000
-                if r.status_code!=200:raise RuntimeError(f"{name} request failed HTTP {r.status_code}: {r.text[:300]}")
-                if r.content.find(payload)<0:raise RuntimeError(f"{name} response did not preserve original SQL bytes")
-                if b'filename="memory.sql"' not in r.content or b'filename="memory.json"' not in r.content:
-                    raise RuntimeError(f"{name} response omitted an attachment")
+                if r.status_code!=200: raise RuntimeError(f"{name} mixed-task request failed HTTP {r.status_code}: {r.text[:300]}")
+                parts=attachments(r)
+                if parts["memory.sql"]!=payload and not parts["memory.sql"].startswith(payload):
+                    raise RuntimeError(f"{name} response rewrote the original SQL bytes")
+                effect=sqlite_effects(parts["memory.sql"])
+                if sorted(effect["rows"])!=sorted(expected):
+                    raise RuntimeError(f"{name} mixed task returned wrong database rows: {effect['rows']!r}")
+                result=json.dumps(json.loads(parts["memory.json"]).get("result",{}),ensure_ascii=False).lower()
+                if expected_json.lower() not in result:
+                    raise RuntimeError(f"{name} mixed task returned wrong JSON answer; expected {expected_json!r}")
                 by_size[name].append(elapsed);response_sizes[name].append(len(r.content))
-            marker_scan=scan_marker(marker)
-            marker_scan["found_in_captured_logs"]=marker in "".join(logs)
-            marker_scan["absent_from_disk_and_logs"]=not marker_scan["found"] and not marker_scan["found_in_captured_logs"]
-            markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex];users=["u731","u982"]
+            marker_sql_scan=scan_marker(marker_sql); marker_task_scan=scan_marker(marker_task)
+            marker_scan={"sql_marker":marker_sql_scan,"task_marker":marker_task_scan,
+                "found_in_captured_logs":marker_sql in "".join(logs) or marker_task in "".join(logs)}
+            marker_scan["absent_from_disk_and_logs"]=not marker_sql_scan["found"] and not marker_task_scan["found"] and not marker_scan["found_in_captured_logs"]
+            markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex]; users=["u731","u982"]
             def concurrent_request(i):
-                sql=(SCHEMA+"\n"+f"INSERT INTO memories VALUES (1,'{users[i]}','marker','{markers[i]}','2026-01-01');").encode()
+                sql=(SCHEMA+"\\n"+f"INSERT INTO memories VALUES (1,'{users[i]}','marker','{markers[i]}','2026-01-01');").encode()
+                task=f"Return only marker for user {users[i]} from the supplied SQL as JSON. Do not modify SQL."
                 start=time.perf_counter()
                 with httpx.Client(timeout=60,trust_env=False) as own:
-                    r=own.post(base+"/memory",content=sql,headers={
-                        "x-memory-task":"No changes requested. Return status unchanged.",
-                        "x-sql-dialect":"sqlite","content-type":"application/sql"})
+                    response=own.post(base+"/memory",content=sql,headers={"x-memory-task":task,"x-sql-dialect":"sqlite","content-type":"application/sql"})
                 elapsed=(time.perf_counter()-start)*1000
-                if r.status_code!=200:return False,elapsed
-                parts=attachments(r)
-                return parts["memory.sql"]==sql and markers[1-i].encode() not in r.content,elapsed
-            with ThreadPoolExecutor(max_workers=2) as pool:concurrent=list(pool.map(concurrent_request,[0,1]))
-            concurrent_isolated=all(x[0] for x in concurrent)
+                if response.status_code!=200:
+                    return {"http_error":response.status_code,"wrong_edit":False,"data_leak":False,"elapsed":elapsed}
+                parts=attachments(response); body=parts["memory.json"]
+                wrong_edit=parts["memory.sql"]!=sql or markers[i].encode() not in body
+                data_leak=markers[1-i].encode() in parts["memory.sql"] or markers[1-i].encode() in body
+                return {"http_error":None,"wrong_edit":wrong_edit,"data_leak":data_leak,"elapsed":elapsed}
+            with ThreadPoolExecutor(max_workers=2) as pool: concurrent=list(pool.map(concurrent_request,[0,1]))
+            concurrent_wrong_edits=sum(x["wrong_edit"] for x in concurrent)
+            concurrent_data_leaks=sum(x["data_leak"] for x in concurrent)
+            concurrent_http_errors=sum(x["http_error"] is not None for x in concurrent)
+            concurrent_isolated=concurrent_wrong_edits==0 and concurrent_data_leaks==0 and concurrent_http_errors==0
             server_rss_after=server.memory_info().rss
     finally:
         stop.set();monitor.join(timeout=2);proc.terminate()
@@ -265,17 +297,20 @@ def main():
       "hardware":{"platform":platform.platform(),"cpu_model":cpu,"logical_cpu_count":logical,
                   "physical_core_count":physical,"model_load_ms":round(model_load_ms,2)},
       "isolation":{"simultaneous_requests_isolated":concurrent_isolated,
-        "simultaneous_request_latencies_ms":[round(x[1],2) for x in concurrent],
+        "wrong_edits":concurrent_wrong_edits,"data_leaks":concurrent_data_leaks,"http_errors":concurrent_http_errors,
+        "simultaneous_request_latencies_ms":[round(x["elapsed"],2) for x in concurrent],
         "marker_not_persisted":marker_scan["absent_from_disk_and_logs"],"marker_scan":marker_scan},
-      "offline":{"fresh_github_checkout":True,"outbound_network_blocked_except_loopback":True,
-        "inference_completed_without_external_network":True},
+      "offline":{"fresh_github_checkout":subprocess.run(["git","rev-parse","--is-inside-work-tree"],cwd=ROOT,capture_output=True,text=True).returncode==0 and (ROOT/"models/llm/qwen3-0.6b-q4_0.gguf").is_file(),
+        "outbound_network_blocked_except_loopback":True,
+        "inference_completed_without_external_network":len(accuracy)==len(CASES) and len(holdout)==len(HOLDOUT) and proc.poll() is None},
       "scope":"Client-observed localhost HTTP round trip includes request transfer, in-memory SQL execution/context extraction, inference, output validation and streamed multipart response. Server RSS is sampled every 10 ms and excludes the benchmark client."
     }
     print(json.dumps(report,indent=2,ensure_ascii=False),flush=True)
     if acc<27:raise SystemExit("FAIL: model accuracy below 27/30.")
     if len(all_times)!=100 or max(all_times)>1000:raise SystemExit("FAIL: one or more of 100 requests exceeded 1000 ms.")
     if peak_mb>=1024:raise SystemExit("FAIL: whole server peak RSS reached or exceeded 1 GB.")
-    if not concurrent_isolated:raise SystemExit("FAIL: simultaneous requests leaked data or failed.")
+    if concurrent_data_leaks:raise SystemExit("FAIL: simultaneous requests leaked data.")
+    if concurrent_wrong_edits or concurrent_http_errors:raise SystemExit("FAIL: concurrent request returned wrong edit or HTTP error.")
     if not marker_scan["absent_from_disk_and_logs"]:raise SystemExit("FAIL: ephemeral marker persisted.")
 
 
