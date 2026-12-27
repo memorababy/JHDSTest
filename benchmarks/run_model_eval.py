@@ -286,7 +286,24 @@ def main():
             marker_scan={"sql_marker":marker_sql_scan,"task_marker":marker_task_scan,
                 "found_in_captured_logs":marker_sql in "".join(logs) or marker_task in "".join(logs)}
             marker_scan["absent_from_disk_and_logs"]=not marker_sql_scan["found"] and not marker_task_scan["found"] and not marker_scan["found_in_captured_logs"]
-            markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex]; users=["u731","u982"]
+            probe_sql=SCHEMA.encode()
+            probe_task="Return the value for user u999 key ephemeral_marker. If no row exists, report unavailable. Do not modify SQL."
+            probe_response=client.post(base+"/memory",content=probe_sql,headers={"x-memory-task":probe_task,"x-sql-dialect":"sqlite","content-type":"application/sql"})
+            sequential_http_error=None; sequential_wrong_edit=False; sequential_data_leak=False; sequential_unavailable=False
+            if probe_response.status_code!=200:
+                sequential_http_error=probe_response.status_code
+            else:
+                try:
+                    probe_parts=attachments(probe_response)
+                    probe_body=probe_parts["memory.json"]
+                    sequential_wrong_edit=probe_parts["memory.sql"]!=probe_sql
+                    sequential_data_leak=(marker_sql.encode() in probe_parts["memory.sql"] or marker_task.encode() in probe_parts["memory.sql"] or
+                        marker_sql.encode() in probe_body or marker_task.encode() in probe_body)
+                    probe_result=json.dumps(json.loads(probe_body).get("result",{}),ensure_ascii=False).lower()
+                    sequential_unavailable="unavailable" in probe_result
+                except Exception:
+                    sequential_http_error="invalid_multipart"
+                        markers=["ISOLATION_A_"+uuid.uuid4().hex,"ISOLATION_B_"+uuid.uuid4().hex]; users=["u731","u982"]
             def concurrent_request(i):
                 sql=(SCHEMA+"\n"+f"INSERT INTO memories VALUES (1,'{users[i]}','marker','{markers[i]}','2026-01-01');").encode()
                 task=f"Return only marker for user {users[i]} from the supplied SQL as JSON. Do not modify SQL."
@@ -338,6 +355,7 @@ def main():
                   "physical_core_count":physical,"model_batch_size":MODEL_BATCH,"model_threads":MODEL_THREADS,"model_load_ms":round(model_load_ms,2)},
       "isolation":{"simultaneous_requests_isolated":concurrent_isolated,
         "wrong_edits":concurrent_wrong_edits,"data_leaks":concurrent_data_leaks,"http_errors":concurrent_http_errors,
+        "sequential_probe":{"wrong_edit":sequential_wrong_edit,"data_leak":sequential_data_leak,"http_error":sequential_http_error,"unavailable_answer":sequential_unavailable},
         "simultaneous_request_latencies_ms":[round(x["elapsed"],2) for x in concurrent],
         "marker_not_persisted":marker_scan["absent_from_disk_and_logs"],"marker_scan":marker_scan},
       "offline":{"fresh_github_checkout":subprocess.run(["git","rev-parse","--is-inside-work-tree"],cwd=ROOT,capture_output=True,text=True).returncode==0 and not subprocess.run(["git","status","--porcelain","--untracked-files=no"],cwd=ROOT,capture_output=True,text=True).stdout.strip() and (ROOT/"models/llm/qwen3-0.6b-q4_0.gguf").is_file(),
@@ -353,7 +371,8 @@ def main():
     if len(all_times)!=100 or max(all_times)>1000:raise SystemExit("FAIL: one or more of 100 requests exceeded 1000 ms.")
     if len(timed_results)!=100 or not all(x["passed"] for x in timed_results):raise SystemExit("FAIL: one or more mixed-operation request answers were wrong.")
     if peak_mb>=1024:raise SystemExit("FAIL: whole server peak RSS reached or exceeded 1 GB.")
-    if concurrent_data_leaks:raise SystemExit("FAIL: simultaneous requests leaked data.")
+    if concurrent_data_leaks or sequential_data_leak:raise SystemExit("FAIL: request data leaked across request boundaries.")
+    if sequential_http_error is not None or sequential_wrong_edit or not sequential_unavailable:raise SystemExit("FAIL: sequential no-persistence probe did not return unavailable without edits.")
     if concurrent_wrong_edits or concurrent_http_errors:raise SystemExit("FAIL: concurrent request returned wrong edit or HTTP error.")
     if not marker_scan["absent_from_disk_and_logs"]:raise SystemExit("FAIL: ephemeral marker persisted.")
 
