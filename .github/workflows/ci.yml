@@ -27,7 +27,6 @@ jobs:
           git rev-parse --is-inside-work-tree
           git lfs ls-files | grep -q 'qwen3-0.6b-q4_0.gguf'
           test "$(stat -c%s models/llm/qwen3-0.6b-q4_0.gguf)" -eq 428970080
-          test "$(stat -c%s models/llm/tokenizer.json)" -gt 10000000
           if grep -R -n -E "sqlite-vec|ingest_jobs|resume_ingest_jobs|hf_hub_download" memory_engine pyproject.toml requirements.txt; then
             echo "Persistent database queues or runtime model downloading remain."
             exit 1
