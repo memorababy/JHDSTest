@@ -1,6 +1,7 @@
 """Real-model SQL correctness, large-file HTTP, isolation and offline benchmark."""
 from __future__ import annotations
 import json,math,os,platform,socket,sqlite3,statistics,subprocess,sys,threading,time,uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from email import policy
 from email.parser import BytesParser
@@ -65,19 +66,19 @@ def score(case,sql_bytes,json_bytes):
         if not sql_bytes.startswith(original):failures.append("original SQL prefix rewritten")
         text=sql_bytes.decode("utf-8").lower()
         for part in case.get("expected_sql_contains",[]):
-            if part.lower() not in text:failures.append("missing SQL: "+part)
+            if part.lower() not in text:failures.append("missing required SQL fragment")
     try:
         effect=sqlite_effects(sql_bytes)
-        if sorted(effect["rows"])!=sorted(case["expected_rows"]):failures.append(f"wrong database rows: {effect['rows']}")
+        if sorted(effect["rows"])!=sorted(case["expected_rows"]):failures.append("wrong database rows")
         for col in case.get("expected_columns",[]):
-            if col not in effect["columns"]:failures.append("missing column: "+col)
+            if col not in effect["columns"]:failures.append("missing required column")
         idx=case.get("expected_index_columns")
-        if idx and idx not in effect["indexes"]:failures.append("missing index columns: "+str(idx))
-    except sqlite3.Error as exc:failures.append("SQLite execution failed: "+str(exc))
+        if idx and idx not in effect["indexes"]:failures.append("missing expected index")
+    except sqlite3.Error:failures.append("SQLite execution failed")
     try:result=json.dumps(json.loads(json_bytes).get("result",{}),ensure_ascii=False).lower()
-    except (ValueError,TypeError):result="";failures.append("invalid JSON")
+    except (ValueError,TypeError):result="";failures.append("invalid JSON result")
     for part in case.get("expected_json_contains",[]):
-        if part.lower() not in result:failures.append("missing JSON result: "+part)
+        if part.lower() not in result:failures.append("missing expected JSON value")
     return not failures,failures
 
 
@@ -230,12 +231,11 @@ def main():
                 try:
                     parts=attachments(r);passed,failures=score(case,parts["memory.sql"],parts["memory.json"])
                 except Exception as exc:
-                    accuracy.append({"id":case["id"],"passed":False,"elapsed_ms":round(elapsed,2),"failures":["Invalid response attachments: "+str(exc)[:300]]})
+                    accuracy.append({"id":case["id"],"passed":False,"elapsed_ms":round(elapsed,2),"failures":["Invalid response attachments"]})
                     continue
                 accuracy.append({"id":case["id"],"passed":passed,"elapsed_ms":round(elapsed,2),"failures":failures})
                 if case["id"]=="insert-preference":
-                    sample={"task":case["task"],"input_sql":case["sql"],"http_status":r.status_code,
-                            "sql_attachment":parts["memory.sql"].decode(),"json_attachment":json.loads(parts["memory.json"])}
+                    sample={"http_status":r.status_code,"input_sql_bytes":len(case["sql"].encode()),"output_sql_bytes":len(parts["memory.sql"]),"json_result_fields":sorted(json.loads(parts["memory.json"]).get("result",{}).keys())}
             for case in HOLDOUT:
                 start=time.perf_counter()
                 r=client.post(base+"/memory",content=case["sql"].encode(),headers={
@@ -247,7 +247,7 @@ def main():
                 try:
                     parts=attachments(r);passed,failures=score(case,parts["memory.sql"],parts["memory.json"])
                 except Exception as exc:
-                    holdout.append({"id":case["id"],"passed":False,"elapsed_ms":round(elapsed,2),"failures":["Invalid response attachments: "+str(exc)[:300]]})
+                    holdout.append({"id":case["id"],"passed":False,"elapsed_ms":round(elapsed,2),"failures":["Invalid response attachments"]})
                     continue
                 holdout.append({"id":case["id"],"passed":passed,"elapsed_ms":round(elapsed,2),"failures":failures})
             sizes=[("1KB",1_000),("10KB",10_000),("100KB",100_000)]
@@ -324,12 +324,12 @@ def main():
                             failures.append("original SQL bytes were rewritten")
                         effect=sqlite_effects(parts["memory.sql"])
                         if sorted(effect["rows"])!=sorted(expected):
-                            failures.append(f"wrong database rows: {effect['rows']!r}")
+                            failures.append("wrong database rows")
                         result=json.dumps(json.loads(parts["memory.json"]).get("result",{}),ensure_ascii=False).lower()
                         if expected_json.lower() not in result:
-                            failures.append(f"wrong JSON answer; expected {expected_json!r}")
+                            failures.append("wrong JSON answer")
                     except Exception as exc:
-                        failures.append("response could not be validated: "+str(exc)[:300])
+                        failures.append("response could not be validated")
                 timed_results.append({"request":request_index+1,"size":name,"operation":["insert","update","delete","read"][request_index%4],
                     "passed":not failures,"elapsed_ms":round(elapsed,2),"failures":failures})
             marker_sql_scan=scan_marker(marker_sql); marker_task_scan=scan_marker(marker_task)
@@ -413,12 +413,31 @@ def main():
         "inference_completed_without_external_network":offline_inference_ok},
       "scope":"Client-observed localhost HTTP round trip includes request transfer, in-memory SQL execution/context extraction, inference, output validation and streamed multipart response. Server RSS is sampled every 10 ms and excludes the benchmark client."
     }
-    # Emit numeric-only prompt-shape diagnostics captured from every inference.
-    # No task text, SQL, row values, or request identifiers are written to CI logs.
-    context_metrics = [line.strip() for line in logs if line.startswith("MODEL_CONTEXT_METRICS ")]
-    for metric_index, metric in enumerate(context_metrics, 1):
-        print(f"MODEL_CONTEXT_CASE {metric_index} {metric}", flush=True)
-    print(f"MODEL_CONTEXT_CASE_COUNT {len(context_metrics)}", flush=True)
+    # Include only numeric per-inference telemetry. Never capture task or SQL text.
+    inference_metrics = []
+    for line in logs:
+        if line.startswith("MODEL_INFERENCE_METRICS "):
+            try: inference_metrics.append(json.loads(line.split(" ", 1)[1]))
+            except (ValueError, IndexError): pass
+    def failure_groups(items):
+        counts = Counter(message for item in items for message in item.get("failures", []))
+        return [{"message":message,"count":count} for message,count in counts.most_common()]
+    report["failure_groups"] = {
+        "main": failure_groups(accuracy),
+        "holdout": failure_groups(holdout),
+        "timed_workload": failure_groups(timed_results),
+    }
+    report["inference_metrics"] = inference_metrics
+    report["inference_metrics_count"] = len(inference_metrics)
+    if inference_metrics:
+        for field in ("context_build_ms","context_tokens","prompt_processing_ms","system_tokens",
+                      "user_tokens","generation_ms","completion_tokens"):
+            values = [item[field] for item in inference_metrics if isinstance(item.get(field),(int,float))]
+            if values: report.setdefault("inference_metric_means",{})[field] = round(statistics.mean(values),3)
+        report["finish_reason_counts"] = {
+            reason: sum(item.get("finish_reason") == reason for item in inference_metrics)
+            for reason in sorted({item.get("finish_reason","unknown") for item in inference_metrics})
+        }
     print(json.dumps(report,indent=2,ensure_ascii=False),flush=True)
     if os.environ.get("MEMORY_BENCHMARK_NO_FAIL") == "1":
         return

@@ -302,33 +302,12 @@ def test_structured_create_table_compiles_column_constraints() -> None:
     validate_sql_in_memory(sql.encode())
 
 
-def test_model_schema_restricts_operations_and_bounds_json_result() -> None:
+def test_model_schema_contains_compact_actions_only():
     schema = MODEL_RESPONSE_SCHEMA
-    branches = schema["properties"]["actions"]["items"]["anyOf"]
-    operations = {branch["properties"]["operation"]["enum"][0] for branch in branches}
-    assert operations == {
-        "insert", "update", "delete", "delete_duplicates",
-        "create_table", "add_column", "create_index", "drop_table",
-    }
-    required_by_operation = {
-        branch["properties"]["operation"]["enum"][0]: set(branch["required"])
-        for branch in branches
-    }
-    assert required_by_operation == {
-        "insert": {"operation", "table", "values"},
-        "update": {"operation", "table", "values", "where"},
-        "delete": {"operation", "table", "where"},
-        "delete_duplicates": {"operation", "table", "partition_by", "preserve_column", "where"},
-        "create_table": {"operation", "table", "columns"},
-        "add_column": {"operation", "table", "column", "type"},
-        "create_index": {"operation", "table", "columns"},
-        "drop_table": {"operation", "table"},
-    }
-    result = schema["properties"]["json_result"]
-    assert set(result["required"]) == {"status", "count", "value", "summary", "items"}
-    assert result["additionalProperties"] is False
-    assert result["properties"]["items"]["maxItems"] == 8
-    assert result["properties"]["summary"]["maxLength"] == 64
+    assert set(schema["required"]) == {"actions"}
+    assert "json_result" not in schema["properties"]
+    operations = {branch["properties"]["operation"]["enum"][0] for branch in schema["properties"]["actions"]["items"]["anyOf"]}
+    assert {"insert","update","delete","read","list","count","none","add_column","create_table","create_index","drop_table"} <= operations
     assert schema["properties"]["actions"]["maxItems"] == 2
 
 
@@ -340,25 +319,43 @@ def test_structured_drop_table_compiles_safely() -> None:
     )
 
 
-def test_context_picker_prioritizes_matching_user_and_key_rows() -> None:
+def test_model_context_contains_schema_but_never_reads_task_or_rows():
     db = sqlite3.connect(":memory:")
     try:
-        db.execute(
-            "CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT)"
-        )
-        db.executemany(
-            "INSERT INTO memories(user_id,key,value,updated_at) VALUES(?,?,?,?)",
-            [(f"u{i}", "language", f"distractor-{i}", "2026-01-01") for i in range(10)]
-            + [("u_target", "language", "Python", "2026-01-01")],
-        )
-        context = json.loads(_model_context(db, "Read language for user u_target"))
-        rows = context["tables"][0]["rows"]
-        assert rows[0]["user_id"] == "u_target"
-        assert rows[0]["key"] == "language"
-        assert rows[0]["value"] == "Python"
+        db.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT)")
+        db.execute("INSERT INTO memories(user_id,key,value,updated_at) VALUES('u17','secret.key','secret.value','2026-01-01')")
+        context = json.loads(_model_context(db))
+        assert context["tables"][0]["columns"] == ["id","user_id","key","value","updated_at"]
+        assert "rows" not in context["tables"][0]
+        assert "secret.value" not in json.dumps(context)
     finally:
         db.close()
 
+def test_read_list_count_and_none_compile_to_no_sql():
+    assert build_sql_from_actions([{"operation":"read","user_id":"u17","key":"city"}]) == ""
+    assert build_sql_from_actions([{"operation":"list","user_id":"u17","field":"key"}]) == ""
+    assert build_sql_from_actions([{"operation":"count","user_id":"u17"}]) == ""
+    assert build_sql_from_actions([{"operation":"none","status":"unavailable"}]) == ""
+
+def test_compact_memory_actions_compile_to_scoped_sql():
+    assert "user_id" in build_sql_from_actions([{"operation":"update","user_id":"u17","key":"city","value":"Singapore"}])
+    delete_sql = build_sql_from_actions([{"operation":"delete","user_id":"u17","key":"city"}])
+    assert '"user_id" = \'u17\'' in delete_sql and '"key" = \'city\'' in delete_sql
+
+def test_json_result_is_assembled_from_database_rows():
+    from memory_engine.stateless import _json_result
+    db = sqlite3.connect(":memory:")
+    try:
+        db.execute("CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT)")
+        db.executemany("INSERT INTO memories(user_id,key,value,updated_at) VALUES(?,?,?,?)", [
+            ("u17","city","Singapore","2026-01-01"),("u17","city","Oslo","2026-02-01"),
+            ("u17","pet","Milo","2026-01-01"),("u99","city","Paris","2026-03-01")])
+        assert _json_result(db,[{"operation":"read","user_id":"u17","key":"city"}])["value"] == "Oslo"
+        assert _json_result(db,[{"operation":"list","user_id":"u17","field":"key"}])["items"] == ["city","pet"]
+        assert _json_result(db,[{"operation":"count","user_id":"u17"}])["count"] == 3
+        assert _json_result(db,[{"operation":"none","status":"unavailable"}])["status"] == "unavailable"
+    finally:
+        db.close()
 
 
 def test_model_context_budget_leaves_room_for_rows_and_generation() -> None:
@@ -366,5 +363,5 @@ def test_model_context_budget_leaves_room_for_rows_and_generation() -> None:
     from memory_engine.llm import SYSTEM_PROMPT
 
     assert MODEL_CONTEXT == 1024
-    assert MODEL_MAX_TOKENS + 96 < MODEL_CONTEXT
-    assert len(SYSTEM_PROMPT) <= 1450
+    assert MODEL_MAX_TOKENS + 32 < MODEL_CONTEXT
+    assert len(SYSTEM_PROMPT) <= 900

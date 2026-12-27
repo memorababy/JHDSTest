@@ -6,10 +6,10 @@ A local-model SQL memory service. Each request supplies its current SQL file and
 
 - The HTTP server does not persist request SQL or JSON to disk, a durable database, or application logs. llama-cpp-python imports diskcache as a runtime dependency, but this API never creates a disk-cache instance; only the fixed system prompt remains in the model KV cache.
 - SQLite requests are processed in a throwaway `:memory:` connection. ATTACH/DETACH, PRAGMA, virtual tables, extension loading, and file functions are denied. The connection closes before the response is sent.
-- The model receives the task and a bounded schema/relevant-row summary, not the entire SQL dump. The original SQL bytes are retained separately and returned unchanged when no change is needed.
-- The model emits structured operations (insert/update/delete/duplicate-cleanup and schema changes), never SQL text. Application code validates identifiers, quotes scalar values, requires scoped memory mutations, compiles SQL, rejects placeholders, and executes it in the same isolated in-memory SQLite connection before the response.
+- The model receives the task and a bounded schema-only summary. Application code does not extract keywords from the task or rank database rows; read/list/count actions select rows after inference. The original SQL bytes are retained separately and returned unchanged when no change is needed.
+- The model emits compact structured actions only (insert/update/delete/read/list/count/none and schema changes), never SQL text or a JSON result. Application code compiles SQL and builds JSON from in-memory database rows. Application code validates identifiers, quotes scalar values, requires scoped memory mutations, compiles SQL, rejects placeholders, and executes it in the same isolated in-memory SQLite connection before the response.
 - Responses stream `memory.sql` and `memory.json` as binary multipart attachments without base64 expansion or temporary files.
-- After inference, task, SQL-context, and generated tokens are evicted from the model KV cache. The fixed system-instruction prefix is retained only when llama.cpp reports a reliable prompt-token boundary and the user-prompt token span is found within it; otherwise the full KV cache is cleared. HTTP responses use `Cache-Control: no-store`.
+- After each inference, the model KV cache is reset; task, schema and generated tokens are not retained between requests. HTTP responses use `Cache-Control: no-store`.
 - The server loads the local model once at startup. There are no hosted inference APIs or model downloads at runtime.
 
 ## Model
@@ -18,14 +18,14 @@ A local-model SQL memory service. Each request supplies its current SQL file and
 
 | Candidate | Quantized size | License | SQL/coding fit | Evidence |
 |---|---:|---|---|---|
-| Qwen2.5-Coder-0.5B-Instruct Q4_0 | 428,730,240 bytes | Apache-2.0 | Code-specialized | CI comparison: 8/30 main, 4/20 holdout, 3,028–3,033 ms average, 832.1 MB peak RSS; 0/100 mixed requests correct |
-| SmolLM2-360M-Instruct Q8_0 | 386 MB | Apache-2.0 | Small general instruction model | CI comparison: 0/30 main, 0/20 holdout, 5,552–5,616 ms average, 589.9 MB peak RSS; 0/100 mixed requests correct |
-| Qwen3-0.6B Q4_0 | 428,970,080 bytes | Apache-2.0 | Newer instruction-following and coding/reasoning | CI at 2,048 context: 4/30 main, 4/20 holdout, 8,126–8,166 ms average, 1,086.8 MB peak RSS; fails RAM and latency |
+| Qwen2.5-Coder-0.5B-Instruct Q4_0 | 428,730,240 bytes | Apache-2.0 | Code-specialized | Legacy full-result protocol only; compact-action 2/4-thread comparison pending |
+| SmolLM2-360M-Instruct Q8_0 | 386 MB | Apache-2.0 | Small general instruction model | Removed from the current comparison; prior full-result comparison was not competitive |
+| Qwen3-0.6B Q4_0 | 428,970,080 bytes | Apache-2.0 | Newer instruction-following and coding/reasoning | Retained pending compact-action comparison; 1,024-token full-result run was 4/30 main and 4/20 holdout |
 | Qwen2.5-1.5B-Instruct Q2_K | 753 MB | Apache-2.0 | Larger general model, aggressively quantized | More compute/RAM; Q4_0 weights alone exceed 1 GB |
 
 Model cards: [Qwen2.5-Coder](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF), [SmolLM2](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF), [Qwen3](https://huggingface.co/ggml-org/Qwen3-0.6B-GGUF), [Qwen2.5-1.5B](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF).
 
-The 1,000 ms and 1 GB requirements are acceptance tests, not claims. CI runs 30 fixed SQL cases plus 20 held-out cases and 100 mixed insert/update/delete/read HTTP requests split across 1 KB, 10 KB and 100 KB SQL files. The benchmark checks each returned SQL state and JSON answer, scans SQL and task markers for persistence, probes a subsequent clean request for prior-request state, and reports concurrent wrong edits separately from cross-request data leaks. CI also reruns the same suite against Qwen2.5-Coder-0.5B and SmolLM2-360M.
+The default inference thread count is 2; set `MODEL_THREADS=4` to compare 4 threads. The model reports per-request schema-context tokens, prompt tokens, completion tokens, finish reason and context/prompt/generation timings without logging task or SQL text. The 1,000 ms and 1 GB requirements are acceptance tests, not claims. CI runs 30 fixed SQL cases plus 20 held-out cases and 100 mixed insert/update/delete/read HTTP requests split across 1 KB, 10 KB and 100 KB SQL files. The benchmark checks each returned SQL state and JSON answer, scans SQL and task markers for persistence, probes a subsequent clean request for prior-request state, and reports concurrent wrong edits separately from cross-request data leaks. CI compares Qwen2.5-Coder-0.5B and Qwen3 under the compact-action protocol at 2 and 4 inference threads.
 
 ## Fresh clone and setup
 
