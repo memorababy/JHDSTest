@@ -212,7 +212,7 @@ def test_structured_insert_compiles_quoted_values_without_model_sql() -> None:
     assert "'O''Reilly'" in sql
     assert "CURRENT_TIMESTAMP" in sql
     validate_sql_in_memory(
-        b"CREATE TABLE memories(user_id TEXT,key TEXT,value TEXT,updated_at TEXT);\\n" + sql.encode()
+        b"CREATE TABLE memories(user_id TEXT,key TEXT,value TEXT,updated_at TEXT);\n" + sql.encode()
     )
 
 
@@ -227,7 +227,7 @@ def test_structured_update_requires_scoped_where_and_escapes_identifiers() -> No
         "where": [{"column": "user_id", "operator": "=", "value": "u17"},
                   {"column": "key", "operator": "=", "value": "note"}],
     }])
-    assert "DROP TABLE" not in sql
+    assert sql.count(";") == 2
     assert "x''; DROP TABLE memories;--" in sql
 
 
@@ -237,7 +237,7 @@ def test_structured_schema_actions_compile() -> None:
         {"operation": "create_index", "table": "memories", "columns": ["user_id", "key"]},
     ])
     validate_sql_in_memory(
-        b"CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT);\\n"
+        b"CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT);\n"
         + sql.encode()
     )
 

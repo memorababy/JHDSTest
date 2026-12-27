@@ -42,7 +42,9 @@ def _where_clause(where: Any) -> str:
     for item in where:
         if not isinstance(item, dict) or set(item) != {"column", "operator", "value"}:
             raise ValueError("Invalid structured WHERE condition.")
-        col, op, val = _ident(item["column"]), item["operator"].upper(), item["value"]
+        col, val = _ident(item["column"]), item["value"]
+        if not isinstance(item["operator"], str): raise ValueError("Invalid WHERE operator.")
+        op = item["operator"].upper()
         if op not in _ALLOWED_WHERE_OPS: raise ValueError("Unsupported WHERE operator.")
         if val is None and op in {"=", "IS"}: parts.append(col + " IS NULL")
         elif val is None and op in {"!=", "<>", "IS NOT"}: parts.append(col + " IS NOT NULL")
@@ -69,11 +71,19 @@ def build_sql_from_actions(actions: list[dict[str, Any]], dialect: str | None = 
         elif op == "update":
             values = action.get("values")
             if not isinstance(values, dict) or not values: raise ValueError("UPDATE requires values.")
+            where = action.get("where")
+            where_columns = {item.get("column") for item in where if isinstance(item, dict)} if isinstance(where, list) else set()
+            if table == '"memories"' and ("user_id" not in where_columns or not ({"key", "id"} & where_columns)):
+                raise ValueError("Memory UPDATE must be scoped by user_id and key or id.")
             sets = [_ident(k) + " = " + _literal(v) for k, v in values.items()]
             if table == '"memories"' and "updated_at" not in values: sets.append('"updated_at" = CURRENT_TIMESTAMP')
             statements.append("UPDATE " + table + " SET " + ", ".join(sets) + " WHERE " + _where_clause(action.get("where")) + ";")
         elif op == "delete":
-            statements.append("DELETE FROM " + table + " WHERE " + _where_clause(action.get("where")) + ";")
+            where = action.get("where")
+            where_columns = {item.get("column") for item in where if isinstance(item, dict)} if isinstance(where, list) else set()
+            if table == '"memories"' and ("user_id" not in where_columns or not ({"key", "id"} & where_columns)):
+                raise ValueError("Memory DELETE must be scoped by user_id and key or id.")
+            statements.append("DELETE FROM " + table + " WHERE " + _where_clause(where) + ";")
         elif op == "create_table":
             cols = action.get("columns")
             if not isinstance(cols, list) or not cols: raise ValueError("CREATE TABLE requires columns.")
