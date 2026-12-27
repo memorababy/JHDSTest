@@ -8,7 +8,7 @@ from email.parser import BytesParser
 
 import pytest
 
-from memory_engine.stateless import append_sql_without_rewriting, build_multipart_response, validate_sql_in_memory
+from memory_engine.stateless import append_sql_without_rewriting, build_multipart_response, build_sql_from_actions, validate_sql_in_memory
 
 
 NOOP_SQL = [
@@ -201,3 +201,50 @@ def test_generated_sql_rejects_unbound_placeholders() -> None:
     with pytest.raises(ValueError, match="unbound placeholders"):
         append_sql_without_rewriting(b"CREATE TABLE memories(id INTEGER);",
                                      "INSERT INTO memories(id) VALUES (?);","sqlite")
+
+
+def test_structured_insert_compiles_quoted_values_without_model_sql() -> None:
+    sql = build_sql_from_actions([{
+        "operation": "insert", "table": "memories",
+        "values": {"user_id": "u17", "key": "note", "value": "O'Reilly"},
+    }])
+    assert 'INSERT INTO "memories"' in sql
+    assert "'O''Reilly'" in sql
+    assert "CURRENT_TIMESTAMP" in sql
+    validate_sql_in_memory(
+        b"CREATE TABLE memories(user_id TEXT,key TEXT,value TEXT,updated_at TEXT);\\n" + sql.encode()
+    )
+
+
+def test_structured_update_requires_scoped_where_and_escapes_identifiers() -> None:
+    with pytest.raises(ValueError, match="WHERE"):
+        build_sql_from_actions([{
+            "operation": "update", "table": "memories",
+            "values": {"value": "changed"}, "where": [],
+        }])
+    sql = build_sql_from_actions([{
+        "operation": "update", "table": "memories", "values": {"value": "x'; DROP TABLE memories;--"},
+        "where": [{"column": "user_id", "operator": "=", "value": "u17"},
+                  {"column": "key", "operator": "=", "value": "note"}],
+    }])
+    assert "DROP TABLE" not in sql
+    assert "x''; DROP TABLE memories;--" in sql
+
+
+def test_structured_schema_actions_compile() -> None:
+    sql = build_sql_from_actions([
+        {"operation": "add_column", "table": "memories", "column": "source", "type": "TEXT"},
+        {"operation": "create_index", "table": "memories", "columns": ["user_id", "key"]},
+    ])
+    validate_sql_in_memory(
+        b"CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT);\\n"
+        + sql.encode()
+    )
+
+
+def test_structured_actions_reject_unsafe_identifiers_and_types() -> None:
+    with pytest.raises(ValueError, match="identifier"):
+        build_sql_from_actions([{"operation": "drop_table", "table": "memories; DROP TABLE users"}])
+    with pytest.raises(ValueError, match="type"):
+        build_sql_from_actions([{"operation": "add_column", "table": "memories",
+                                 "column": "x", "type": "TEXT); DROP TABLE users;--"}])
