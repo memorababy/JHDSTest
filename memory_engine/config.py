@@ -2,7 +2,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-MODEL_PATH = PROJECT_ROOT / "models/llm/qwen3-0.6b-q4_0.gguf"
+MODEL_PATH = Path(os.environ.get("MEMORY_MODEL_PATH", str(PROJECT_ROOT / "models/llm/qwen3-0.6b-q4_0.gguf")))
 MODEL_CONTEXT = 1024
 MODEL_BATCH = 128
 MODEL_MAX_TOKENS = 128
