@@ -365,7 +365,7 @@ def test_json_result_is_assembled_from_database_rows():
 def test_model_context_budget_reserves_generation_and_safety_margin() -> None:
     from memory_engine.config import MODEL_CONTEXT, MODEL_MAX_TOKENS
 
-    assert MODEL_CONTEXT == 1024
+    assert MODEL_CONTEXT == 2048
     assert MODEL_MAX_TOKENS == 128
     assert MODEL_CONTEXT - MODEL_MAX_TOKENS - 32 > 0
 
@@ -562,3 +562,52 @@ def test_real_model_retains_only_special_tokenized_fixed_prefix():
         assert not np.any(llm.input_ids[len(expected_prefix):])
     finally:
         model.close()
+
+
+def test_rows_kept_metric_counts_rows_left_after_trimming(capsys):
+    import threading
+
+    import numpy as np
+    from memory_engine.llm import LocalMemoryModel
+
+    sent = {}
+
+    class Ctx:
+        def kv_cache_seq_rm(self, *args):
+            pass
+
+    class OneTokenPerByte:
+        n_tokens = 0
+        _ctx = Ctx()
+        input_ids = np.zeros(8, dtype=np.intc)
+
+        def tokenize(self, data, add_bos=True, special=False):
+            return [0] * len(data)
+
+        def eval(self, tokens):
+            pass
+
+        def sample(self):
+            pass
+
+        def reset(self):
+            pass
+
+        def create_chat_completion(self, messages, **kwargs):
+            sent.update(json.loads(messages[1]["content"]))
+            content = '{"actions":[{"operation":"none","status":"unchanged"}]}'
+            return {"choices": [{"finish_reason": "stop", "message": {"content": content}}]}
+
+    model = object.__new__(LocalMemoryModel)
+    model._lock = threading.Lock()
+    model._llm = OneTokenPerByte()
+    model._system_prompt = "system"
+    model._system_tokens = (0,)
+    rows = [{"user_id": "u1", "key": f"k{i}", "value": "x" * 500} for i in range(8)]
+
+    model.generate("Leave the SQL unchanged.", json.dumps({"tables": [], "candidate_rows": rows}), "sqlite")
+
+    line = next(l for l in capsys.readouterr().out.splitlines() if l.startswith("MODEL_INFERENCE_METRICS "))
+    metrics = json.loads(line.split(" ", 1)[1])
+    assert metrics["rows_retrieved"] == 8
+    assert 0 < metrics["rows_kept"] == len(sent["sql_context"]["candidate_rows"]) < 8

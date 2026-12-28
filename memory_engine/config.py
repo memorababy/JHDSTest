@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MODEL_PATH = Path(os.environ.get("MEMORY_MODEL_PATH", str(PROJECT_ROOT / "models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf")))
-MODEL_CONTEXT = 1024
+MODEL_CONTEXT = 2048
 MODEL_BATCH = 128
 MODEL_MAX_TOKENS = 128
 MODEL_THREADS = max(1, int(os.environ.get("MODEL_THREADS", "2")))

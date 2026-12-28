@@ -45,7 +45,7 @@ def evaluate(include_examples: bool) -> dict:
             except (ValueError, IndexError):
                 pass
     means = {}
-    for field in ("prompt_processing_ms", "generation_ms", "completion_tokens", "rows_kept"):
+    for field in ("prompt_processing_ms", "generation_ms", "completion_tokens", "rows_retrieved", "rows_kept"):
         values = [m[field] for m in metrics if isinstance(m.get(field), (int, float))]
         if values:
             means[field] = round(statistics.mean(values), 3)

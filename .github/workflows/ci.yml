@@ -52,22 +52,27 @@ jobs:
         run: python -m pytest -v tests/python/
       - name: Run deterministic fake-model acceptance across 50 cases and 100 requests
         id: fake_acceptance
+        if: ${{ !cancelled() }}
         env:
           PYTHONPATH: .
         run: python benchmarks/run_fake_model_eval.py
       - name: Measure the effect of generic prompt examples
-        if: steps.fake_acceptance.outcome == 'success'
+        if: ${{ !cancelled() && steps.fake_acceptance.outcome == 'success' }}
         env:
           PYTHONPATH: .
-        run: python benchmarks/compare_prompt_examples.py | tee prompt-example-ablation.json
+        run: |
+          set -o pipefail
+          python benchmarks/compare_prompt_examples.py | tee prompt-example-ablation.json
       - name: Run real-model accuracy, 100 size-mixed requests, isolation and offline benchmark
+        if: ${{ !cancelled() }}
         env:
           PYTHONPATH: .
         run: |
           set -o pipefail
           python benchmarks/run_model_eval.py | tee model-benchmark.json
       - name: Compare Qwen2.5-Coder and Qwen3 at 2 and 4 threads
-        if: success() && steps.fake_acceptance.outcome == 'success'
+        # Slow 4-way comparison, already decided. Set repository variable RUN_MODEL_COMPARISON=true to run it.
+        if: ${{ !cancelled() && vars.RUN_MODEL_COMPARISON == 'true' && steps.fake_acceptance.outcome == 'success' }}
         env:
           PYTHONPATH: .
         run: |
