@@ -504,7 +504,7 @@ def test_100kb_sql_retrieval_filters_user_before_512_row_limit():
     values.append("(601,'u-target','preference.theme','dark','2020-01-01')")
     sql = (schema + "INSERT INTO memories(id,user_id,key,value,updated_at) VALUES " + ",".join(values) + ";\\n").encode()
     padding = 100_000 - len(sql)
-    assert padding >= 3
+    assert padding >= 4
     sql += b"--" + b"x" * (padding - 4) + b"\\n"
     assert len(sql) == 100_000
 
