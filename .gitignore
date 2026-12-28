@@ -1,13 +1,24 @@
-node_modules/
-dist/
+# Python environments and packaging
 .venv/
+venv/
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Test and tool caches
 .pytest_cache/
-data/*.db
-data/*.db-wal
-data/*.db-shm
-.playwright-cli/
-*.db
-*.db-wal
-*.db-shm
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local secrets
+.env
+.env.*
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/

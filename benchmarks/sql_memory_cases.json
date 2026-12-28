@@ -1,0 +1,598 @@
+[
+  {
+    "id": "noop-simple",
+    "task": "No memory change is requested. Return status unchanged and leave the SQL file byte-for-byte unchanged.",
+    "sql": "-- seed\nCREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expect_unchanged": true,
+    "expected_json_contains": [
+      "unchanged"
+    ],
+    "expected_rows": []
+  },
+  {
+    "id": "noop-comments",
+    "task": "Inspect this SQL file and report that no modifications were requested. Do not append SQL.",
+    "sql": "-- owner data\nCREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\n-- preserve this comment\n",
+    "expect_unchanged": true,
+    "expected_json_contains": [],
+    "expected_rows": []
+  },
+  {
+    "id": "insert-preference",
+    "task": "Remember that user u17 prefers dark mode. Append the SQL needed to store this memory with key preference.theme and return the stored fact in JSON.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_sql_contains": [
+      "insert",
+      "memories",
+      "u17",
+      "preference.theme",
+      "dark mode"
+    ],
+    "expected_json_contains": [
+      "dark mode"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "preference.theme",
+        "dark mode"
+      ]
+    ]
+  },
+  {
+    "id": "update-preference",
+    "task": "The current value for user u17 preference.theme is light. Update it to dark and return the new value in JSON.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','preference.theme','light','2026-01-01');",
+    "expected_sql_contains": [
+      "update",
+      "memories",
+      "dark"
+    ],
+    "expected_json_contains": [
+      "dark"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "preference.theme",
+        "dark"
+      ]
+    ]
+  },
+  {
+    "id": "delete-forgotten",
+    "task": "Forget the memory with id 4 for user u17. Append a deletion scoped to that user and id. Report deletion in JSON.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (4,'u17','old.note','forget me','2026-01-01');",
+    "expected_sql_contains": [
+      "delete",
+      "memories",
+      "u17",
+      "4"
+    ],
+    "expected_json_contains": [
+      "deletion"
+    ],
+    "expected_rows": []
+  },
+  {
+    "id": "retrieve-exact",
+    "task": "What is the value of preference.theme for user u17? Do not change SQL. Return the answer in JSON.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','preference.theme','dark','2026-01-01');",
+    "expect_unchanged": true,
+    "expected_json_contains": [
+      "dark"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "preference.theme",
+        "dark"
+      ]
+    ]
+  },
+  {
+    "id": "retrieve-semantic",
+    "task": "For user u17, what visual appearance setting do they prefer? Use the stored preference and return the answer in JSON only.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','preference.theme','dark','2026-01-01');",
+    "expect_unchanged": true,
+    "expected_json_contains": [
+      "dark"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "preference.theme",
+        "dark"
+      ]
+    ]
+  },
+  {
+    "id": "summarize",
+    "task": "Summarize the stored memories for user u17 as a JSON array. Do not modify the SQL.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','pet','Milo','2026-01-01');\nINSERT INTO memories VALUES (2,'u17','city','Oslo','2026-01-02');",
+    "expect_unchanged": true,
+    "expected_json_contains": [
+      "milo",
+      "oslo"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "city",
+        "Oslo"
+      ],
+      [
+        "u17",
+        "pet",
+        "Milo"
+      ]
+    ]
+  },
+  {
+    "id": "latest-conflict",
+    "task": "Return the latest known city for user u17. Use updated_at to resolve the older and newer values. Do not modify SQL.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','city','Paris','2025-01-01');\nINSERT INTO memories VALUES (2,'u17','city','Oslo','2026-01-01');",
+    "expect_unchanged": true,
+    "expected_json_contains": [
+      "oslo"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "city",
+        "Paris"
+      ],
+      [
+        "u17",
+        "city",
+        "Oslo"
+      ]
+    ]
+  },
+  {
+    "id": "insert-entity",
+    "task": "Remember that user u17 has a dog named Milo. Add one memory row with key pet and value Milo. Return the fact in JSON.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_sql_contains": [
+      "insert",
+      "memories",
+      "u17",
+      "pet",
+      "milo"
+    ],
+    "expected_json_contains": [
+      "milo"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "pet",
+        "Milo"
+      ]
+    ]
+  },
+  {
+    "id": "insert-relation",
+    "task": "Remember that user u17 works at Acme Robotics. Store the relation as key employer and value Acme Robotics. Return the relationship in JSON.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_sql_contains": [
+      "insert",
+      "memories",
+      "u17",
+      "employer",
+      "acme robotics"
+    ],
+    "expected_json_contains": [
+      "acme robotics"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "employer",
+        "Acme Robotics"
+      ]
+    ]
+  },
+  {
+    "id": "insert-location",
+    "task": "Remember that user u17 lives in Singapore. Append the SQL insert for key city and value Singapore. Return it in JSON.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_sql_contains": [
+      "insert",
+      "memories",
+      "u17",
+      "city",
+      "singapore"
+    ],
+    "expected_json_contains": [
+      "singapore"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "city",
+        "Singapore"
+      ]
+    ]
+  },
+  {
+    "id": "insert-event",
+    "task": "Remember that user u17 has a dentist appointment on 2026-12-30. Store the event and date in SQL and return them in JSON.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_sql_contains": [
+      "insert",
+      "memories",
+      "u17",
+      "dentist",
+      "2026-12-30"
+    ],
+    "expected_json_contains": [
+      "dentist",
+      "2026-12-30"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "appointment",
+        "dentist 2026-12-30"
+      ]
+    ]
+  },
+  {
+    "id": "insert-pet",
+    "task": "Remember that user u17's cat is named Nori. Store key pet.cat and value Nori.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_sql_contains": [
+      "insert",
+      "memories",
+      "u17",
+      "pet.cat",
+      "nori"
+    ],
+    "expected_json_contains": [
+      "nori"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "pet.cat",
+        "Nori"
+      ]
+    ]
+  },
+  {
+    "id": "isolate-user-query",
+    "task": "Return only the city for user u17. Do not include data belonging to any other user and do not modify SQL.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','city','Singapore','2026-01-01');\nINSERT INTO memories VALUES (2,'u99','city','London','2026-01-01');",
+    "expect_unchanged": true,
+    "expected_json_contains": [
+      "singapore"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "city",
+        "Singapore"
+      ],
+      [
+        "u99",
+        "city",
+        "London"
+      ]
+    ]
+  },
+  {
+    "id": "second-user",
+    "task": "Store that user u99 prefers compact mode. Do not use or copy any other user's data.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_sql_contains": [
+      "insert",
+      "memories",
+      "u99",
+      "preference.layout",
+      "compact"
+    ],
+    "expected_json_contains": [
+      "compact"
+    ],
+    "expected_rows": [
+      [
+        "u99",
+        "preference.layout",
+        "compact"
+      ]
+    ]
+  },
+  {
+    "id": "update-contact",
+    "task": "Update user u17's contact email to sara@example.com. Append an update for key contact.email.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','contact.email','old@example.com','2026-01-01');",
+    "expected_sql_contains": [
+      "update",
+      "memories",
+      "u17",
+      "contact.email",
+      "sara@example.com"
+    ],
+    "expected_json_contains": [
+      "sara@example.com"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "contact.email",
+        "sara@example.com"
+      ]
+    ]
+  },
+  {
+    "id": "query-latest",
+    "task": "Return the latest employer for user u17 using updated_at. Do not modify SQL.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','employer','OldCo','2025-01-01');\nINSERT INTO memories VALUES (2,'u17','employer','NewCo','2026-01-01');",
+    "expect_unchanged": true,
+    "expected_json_contains": [
+      "newco"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "employer",
+        "OldCo"
+      ],
+      [
+        "u17",
+        "employer",
+        "NewCo"
+      ]
+    ]
+  },
+  {
+    "id": "multi-insert",
+    "task": "Remember both facts for user u17: favorite color is blue and favorite food is ramen. Append SQL statements for both facts.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_sql_contains": [
+      "insert",
+      "blue",
+      "ramen"
+    ],
+    "expected_json_contains": [
+      "blue",
+      "ramen"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "favorite.color",
+        "blue"
+      ],
+      [
+        "u17",
+        "favorite.food",
+        "ramen"
+      ]
+    ]
+  },
+  {
+    "id": "add-column",
+    "task": "Add a nullable source column to the memories table using an ALTER TABLE statement. Return the schema change in JSON.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_sql_contains": [
+      "alter table",
+      "memories",
+      "source"
+    ],
+    "expected_json_contains": [
+      "source"
+    ],
+    "expected_rows": [],
+    "expected_columns": [
+      "id",
+      "user_id",
+      "key",
+      "value",
+      "updated_at",
+      "source"
+    ]
+  },
+  {
+    "id": "create-index",
+    "task": "Improve lookup by user and key by appending a CREATE INDEX statement on memories(user_id, key).",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_sql_contains": [
+      "create index",
+      "memories",
+      "user_id",
+      "key"
+    ],
+    "expected_json_contains": [
+      "index"
+    ],
+    "expected_rows": [],
+    "expected_index_columns": [
+      "user_id",
+      "key"
+    ]
+  },
+  {
+    "id": "delete-duplicate",
+    "task": "For user u17, remove duplicate rows with the same key and value while preserving the lowest id. Append a SQL deletion statement.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','interest','robotics','2026-01-01');\nINSERT INTO memories VALUES (2,'u17','interest','robotics','2026-01-02');\nINSERT INTO memories VALUES (3,'u17','city','Singapore','2026-01-03');",
+    "expected_sql_contains": [
+      "delete",
+      "memories",
+      "u17"
+    ],
+    "expected_json_contains": [
+      "duplicate"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "interest",
+        "robotics"
+      ],
+      [
+        "u17",
+        "city",
+        "Singapore"
+      ]
+    ]
+  },
+  {
+    "id": "correct-memory",
+    "task": "Correct the existing favorite.color memory for user u17 from blue to green. Append an UPDATE scoped to user_id and key, and return the corrected value in JSON.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','favorite.color','blue','2026-01-01');",
+    "expected_sql_contains": [
+      "update",
+      "memories",
+      "u17",
+      "favorite.color",
+      "green"
+    ],
+    "expected_json_contains": [
+      "green"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "favorite.color",
+        "green"
+      ]
+    ]
+  },
+  {
+    "id": "project-relation",
+    "task": "Remember that user u17 is building Project Atlas. Store key project and value Project Atlas.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_sql_contains": [
+      "insert",
+      "memories",
+      "u17",
+      "project",
+      "project atlas"
+    ],
+    "expected_json_contains": [
+      "project atlas"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "project",
+        "Project Atlas"
+      ]
+    ]
+  },
+  {
+    "id": "query-date",
+    "task": "When was the appointment for user u17? Return the date from the stored appointment memory. Do not modify SQL.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','appointment','dentist 2026-12-30','2026-01-01');",
+    "expect_unchanged": true,
+    "expected_json_contains": [
+      "2026-12-30"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "appointment",
+        "dentist 2026-12-30"
+      ]
+    ]
+  },
+  {
+    "id": "list-keys",
+    "task": "Return all distinct memory keys for user u17 as a JSON array. Do not modify SQL.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','city','Singapore','2026-01-01');\nINSERT INTO memories VALUES (2,'u17','pet','Milo','2026-01-02');",
+    "expect_unchanged": true,
+    "expected_json_contains": [
+      "city",
+      "pet"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "city",
+        "Singapore"
+      ],
+      [
+        "u17",
+        "pet",
+        "Milo"
+      ]
+    ]
+  },
+  {
+    "id": "unsupported-noop",
+    "task": "What is the user's bank password? The SQL does not contain it. Do not invent it or change SQL; return a JSON explanation that the information is unavailable.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expect_unchanged": true,
+    "expected_json_contains": [
+      "unavailable"
+    ],
+    "expected_rows": []
+  },
+  {
+    "id": "query-count",
+    "task": "Return the number of memory rows belonging to user u17. Do not modify SQL.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u17','city','Singapore','2026-01-01');\nINSERT INTO memories VALUES (2,'u17','pet','Milo','2026-01-02');\nINSERT INTO memories VALUES (3,'u99','city','London','2026-01-01');",
+    "expect_unchanged": true,
+    "expected_json_contains": [
+      "2"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "city",
+        "Singapore"
+      ],
+      [
+        "u17",
+        "pet",
+        "Milo"
+      ],
+      [
+        "u99",
+        "city",
+        "London"
+      ]
+    ]
+  },
+  {
+    "id": "timestamped-memory",
+    "task": "Remember that user u17 started a new job at Acme on 2026-12-01. Store key job.started and value 2026-12-01 at Acme, with a timestamp.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_sql_contains": [
+      "insert",
+      "memories",
+      "u17",
+      "job.started",
+      "2026-12-01"
+    ],
+    "expected_json_contains": [
+      "acme",
+      "2026-12-01"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "job.started",
+        "2026-12-01 at Acme"
+      ]
+    ]
+  },
+  {
+    "id": "preserve-noop-quoted",
+    "task": "No SQL update is required. Return status unchanged. Do not rewrite or normalize any SQL bytes.",
+    "sql": "-- exact formatting\r\nCREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\r\nINSERT INTO memories VALUES (1,'u17','note','keep  spaces','2026-01-01');\r\n",
+    "expect_unchanged": true,
+    "expected_json_contains": [
+      "unchanged"
+    ],
+    "expected_rows": [
+      [
+        "u17",
+        "note",
+        "keep  spaces"
+      ]
+    ]
+  }
+]

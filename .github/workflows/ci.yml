@@ -1,59 +1,94 @@
-name: Memory Engine CI
-
+name: Stateless Memory API CI
 on:
-  push:
-    branches: ["main", "master"]
   pull_request:
-
+concurrency:
+  group: stateless-memory-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
-  test-and-benchmark:
+  tests-and-model-benchmark:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
-      - name: Check out repository
+      - name: Check out repository and LFS model
         uses: actions/checkout@v4
-
+        with:
+          lfs: true
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-
-      - name: Cache Hugging Face models
-        uses: actions/cache@v4
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install runtime and test dependencies for this CPU
+        run: bash scripts/install_runtime.sh
+      - name: Verify fresh clone, bundled model and no persistent SQL storage
+        run: |
+          set -euo pipefail
+          git rev-parse --is-inside-work-tree
+          git lfs ls-files | grep -q 'qwen2.5-coder-0.5b-instruct-q4_0.gguf'
+          test "$(stat -c%s models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf)" -eq 428730240
+          echo "9739055e046d62a937e5b7879012209ef40ebea8a1569a96028de491f3f091d5  models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf" | sha256sum -c -
+          git lfs ls-files | grep -q 'qwen3-0.6b-q4_0.gguf'
+          test "$(stat -c%s models/llm/qwen3-0.6b-q4_0.gguf)" -eq 428970080
+          if grep -R -n -E "sqlite-vec|ingest_jobs|resume_ingest_jobs|hf_hub_download|diskcache\.Cache|cachetools\.(TTLCache|LRUCache)" memory_engine pyproject.toml requirements.txt; then
+            echo "Persistent database queues or runtime model downloading remain."
+            exit 1
+          fi
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          for path in Path("memory_engine").glob("*.py"):
+              for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                  if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "connect" and isinstance(node.func.value, ast.Name) and node.func.value.id == "sqlite3":
+                      if not node.args or not isinstance(node.args[0], ast.Constant) or node.args[0].value != ":memory:":
+                          raise SystemExit(f"Non-memory SQLite connection found in {path}:{node.lineno}")
+          PY
+          python -m memory_engine.cli --help
+      - name: Syntax-check every code cell in the Colab notebook
+        run: python scripts/check_notebook_syntax.py
+      - name: Run SQL transport and file-isolation tests
+        env:
+          PYTHONPATH: .
+        run: python -m pytest -v tests/python/
+      - name: Run deterministic fake-model acceptance across 50 cases and 100 requests
+        id: fake_acceptance
+        if: ${{ !cancelled() }}
+        env:
+          PYTHONPATH: .
+        run: python benchmarks/run_fake_model_eval.py
+      - name: Measure the effect of generic prompt examples
+        if: ${{ !cancelled() && steps.fake_acceptance.outcome == 'success' }}
+        env:
+          PYTHONPATH: .
+        run: |
+          set -o pipefail
+          python benchmarks/compare_prompt_examples.py | tee prompt-example-ablation.json
+      - name: Run real-model accuracy, 100 size-mixed requests, isolation and offline benchmark
+        if: ${{ !cancelled() }}
+        env:
+          PYTHONPATH: .
+        run: |
+          set -o pipefail
+          python benchmarks/run_model_eval.py | tee model-benchmark.json
+      - name: Compare Qwen2.5-Coder and Qwen3 at 2 and 4 threads
+        # Slow 4-way comparison, already decided. Set repository variable RUN_MODEL_COMPARISON=true to run it.
+        if: ${{ !cancelled() && vars.RUN_MODEL_COMPARISON == 'true' && steps.fake_acceptance.outcome == 'success' }}
+        env:
+          PYTHONPATH: .
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade "huggingface_hub==2.8.0"
+          mkdir -p "$RUNNER_TEMP/model-candidates/qwen25"
+          hf download Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF qwen2.5-coder-0.5b-instruct-q4_0.gguf --revision bf1da6ca8f02b444067db175f02a14e74f49c5c0 --local-dir "$RUNNER_TEMP/model-candidates/qwen25"
+          echo "9739055e046d62a937e5b7879012209ef40ebea8a1569a96028de491f3f091d5  $RUNNER_TEMP/model-candidates/qwen25/qwen2.5-coder-0.5b-instruct-q4_0.gguf" | sha256sum -c -
+          python benchmarks/compare_models.py --qwen25 "$RUNNER_TEMP/model-candidates/qwen25/qwen2.5-coder-0.5b-instruct-q4_0.gguf" --qwen3 "models/llm/qwen3-0.6b-q4_0.gguf" --threads 2 4 | tee model-comparison.json
+      - name: Upload measured model report
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          path: ~/.cache/huggingface
-          key: hf-models-v1-${{ hashFiles('memory_engine/config.py', 'requirements.txt') }}
-
-      - name: Install pinned Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Run unit, schema, byte-for-byte, and fuzz tests
-        run: |
-          PYTHONPATH=. pytest -v tests/
-
-      - name: Run RAM (<1 GB), speed (<=100 ms p95), and accuracy (>=90% Recall@10) benchmarks
-        run: |
-          PYTHONPATH=. python benchmarks/run_benchmarks.py
-
-  frontend:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install frontend dependencies
-        run: npm install --no-package-lock --no-audit --no-fund
-
-      - name: Run TypeScript API and formatter tests
-        run: npm run test:frontend
-
-      - name: Type-check and build the web workbench
-        run: |
-          npm run lint
-          npm run build
+          name: stateless-memory-model-benchmark
+          path: |
+            model-benchmark.json
+            model-comparison.json
+            prompt-example-ablation.json
+          if-no-files-found: ignore

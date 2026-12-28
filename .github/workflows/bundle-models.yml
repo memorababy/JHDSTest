@@ -1,0 +1,55 @@
+name: Bundle offline model assets
+on:
+  push:
+    branches: [chore/organize-project-structure]
+permissions:
+  contents: write
+concurrency:
+  group: bundle-offline-models-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  bundle-model:
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the PR branch
+        uses: actions/checkout@v4
+        with:
+          lfs: false
+      - name: Check whether Qwen2.5-Coder weights are already committed
+        id: assets
+        run: |
+          if git ls-tree -r --name-only HEAD | grep -q '^models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf$'; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Python
+        if: steps.assets.outputs.present != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Hugging Face download client
+        if: steps.assets.outputs.present != 'true'
+        run: python -m pip install --upgrade "huggingface_hub==2.8.0"
+      - name: Download pinned Qwen2.5-Coder weights
+        if: steps.assets.outputs.present != 'true'
+        run: |
+          mkdir -p models/llm
+          hf download Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF qwen2.5-coder-0.5b-instruct-q4_0.gguf --revision bf1da6ca8f02b444067db175f02a14e74f49c5c0 --local-dir models/llm
+          test -s models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf
+          echo "9739055e046d62a937e5b7879012209ef40ebea8a1569a96028de491f3f091d5  models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf" | sha256sum -c -
+          stat -c "%n %s bytes" models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf
+      - name: Commit model assets with Git LFS
+        if: steps.assets.outputs.present != 'true'
+        run: |
+          git lfs install
+          git lfs track "models/**/*.gguf"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .gitattributes models/llm/qwen2.5-coder-0.5b-instruct-q4_0.gguf
+          git commit -m "Bundle offline Qwen2.5-Coder model asset"
+          git fetch origin "${GITHUB_REF_NAME}"
+          git rebase "origin/${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

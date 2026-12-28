@@ -1,9 +1,9 @@
-sqlite-vec==0.1.6
-onnxruntime==1.32.0
-llama-cpp-python==0.3.38
-tokenizers==1.0.0
-huggingface-hub==2.8.0
-numpy==2.4.6
-jsonschema==4.26.0
-psutil==7.2.2
+fastapi>=0.115,<1
+uvicorn>=0.34,<1
+sqlglot>=26,<30
+psutil>=7,<8
 pytest==9.2.0
+httpx>=0.27,<1
+numpy<3
+jinja2>=2.11.3,<4
+diskcache>=5.6.1,<6

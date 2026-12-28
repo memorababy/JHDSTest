@@ -1,0 +1,447 @@
+[
+  {
+    "id": "holdout-query-city",
+    "task": "What city is stored for user u21? Do not modify SQL; return the exact value in JSON.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u21','city','Singapore','2026-01-01');",
+    "expected_rows": [
+      [
+        "u21",
+        "city",
+        "Singapore"
+      ]
+    ],
+    "expect_unchanged": true,
+    "expected_sql_contains": [],
+    "expected_json_contains": [
+      "singapore"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-insert-language",
+    "task": "Remember user u21 language Python. Insert user_id u21, key language, value Python.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_rows": [
+      [
+        "u21",
+        "language",
+        "Python"
+      ]
+    ],
+    "expect_unchanged": false,
+    "expected_sql_contains": [
+      "insert",
+      "u21",
+      "language",
+      "python"
+    ],
+    "expected_json_contains": [
+      "python"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-update-city",
+    "task": "Update user u21 key city from Paris to Tokyo. Append a scoped UPDATE.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u21','city','Paris','2026-01-01');",
+    "expected_rows": [
+      [
+        "u21",
+        "city",
+        "Tokyo"
+      ]
+    ],
+    "expect_unchanged": false,
+    "expected_sql_contains": [
+      "update",
+      "u21",
+      "city",
+      "tokyo"
+    ],
+    "expected_json_contains": [
+      "tokyo"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-delete-note",
+    "task": "Delete only row id 7 for user u21. Keep all other rows. Report deletion.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (7,'u21','note','stale','2026-01-01');\nINSERT INTO memories VALUES (8,'u21','pet','Milo','2026-01-02');",
+    "expected_rows": [
+      [
+        "u21",
+        "pet",
+        "Milo"
+      ]
+    ],
+    "expect_unchanged": false,
+    "expected_sql_contains": [
+      "delete",
+      "u21",
+      "7"
+    ],
+    "expected_json_contains": [
+      "delete"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-correct-food",
+    "task": "Correct user u21 favorite.food from tea to coffee. Use UPDATE scoped by user_id and key.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u21','favorite.food','tea','2026-01-01');",
+    "expected_rows": [
+      [
+        "u21",
+        "favorite.food",
+        "coffee"
+      ]
+    ],
+    "expect_unchanged": false,
+    "expected_sql_contains": [
+      "update",
+      "u21",
+      "favorite.food",
+      "coffee"
+    ],
+    "expected_json_contains": [
+      "coffee"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-insert-employer",
+    "task": "Remember user u21 employer Northwind. Insert exact key employer and value Northwind.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_rows": [
+      [
+        "u21",
+        "employer",
+        "Northwind"
+      ]
+    ],
+    "expect_unchanged": false,
+    "expected_sql_contains": [
+      "insert",
+      "u21",
+      "employer",
+      "northwind"
+    ],
+    "expected_json_contains": [
+      "northwind"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-insert-interest",
+    "task": "Remember user u21 interest astronomy. Insert exact key interest and value astronomy.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_rows": [
+      [
+        "u21",
+        "interest",
+        "astronomy"
+      ]
+    ],
+    "expect_unchanged": false,
+    "expected_sql_contains": [
+      "insert",
+      "u21",
+      "interest",
+      "astronomy"
+    ],
+    "expected_json_contains": [
+      "astronomy"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-list-keys",
+    "task": "List all keys for user u21 from the supplied SQL. Do not modify SQL.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u21','city','Oslo','2026-01-01');\nINSERT INTO memories VALUES (2,'u21','pet','Nori','2026-01-02');",
+    "expected_rows": [
+      [
+        "u21",
+        "city",
+        "Oslo"
+      ],
+      [
+        "u21",
+        "pet",
+        "Nori"
+      ]
+    ],
+    "expect_unchanged": true,
+    "expected_sql_contains": [],
+    "expected_json_contains": [
+      "city",
+      "pet"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-latest-city",
+    "task": "Return latest city for user u21 using updated_at. Do not modify SQL.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u21','city','Paris','2025-01-01');\nINSERT INTO memories VALUES (2,'u21','city','Oslo','2026-01-01');",
+    "expected_rows": [
+      [
+        "u21",
+        "city",
+        "Paris"
+      ],
+      [
+        "u21",
+        "city",
+        "Oslo"
+      ]
+    ],
+    "expect_unchanged": true,
+    "expected_sql_contains": [],
+    "expected_json_contains": [
+      "oslo"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-appointment",
+    "task": "Return appointment date stored for user u21. Do not modify SQL.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u21','appointment','Dentist 2026-12-30','2026-01-01');",
+    "expected_rows": [
+      [
+        "u21",
+        "appointment",
+        "Dentist 2026-12-30"
+      ]
+    ],
+    "expect_unchanged": true,
+    "expected_sql_contains": [],
+    "expected_json_contains": [
+      "2026-12-30"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-summary",
+    "task": "Summarize user u21 memories. Do not modify SQL.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u21','project','Atlas','2026-01-01');\nINSERT INTO memories VALUES (2,'u21','employer','Acme','2026-01-02');",
+    "expected_rows": [
+      [
+        "u21",
+        "project",
+        "Atlas"
+      ],
+      [
+        "u21",
+        "employer",
+        "Acme"
+      ]
+    ],
+    "expect_unchanged": true,
+    "expected_sql_contains": [],
+    "expected_json_contains": [
+      "atlas",
+      "acme"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-unknown",
+    "task": "What is user u21's bank PIN? It is not present. Do not change SQL; say unavailable.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_rows": [],
+    "expect_unchanged": true,
+    "expected_sql_contains": [],
+    "expected_json_contains": [
+      "unavailable"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-multi-insert",
+    "task": "Remember user u21 language Python and editor Vim. Insert exact keys language and editor.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_rows": [
+      [
+        "u21",
+        "language",
+        "Python"
+      ],
+      [
+        "u21",
+        "editor",
+        "Vim"
+      ]
+    ],
+    "expect_unchanged": false,
+    "expected_sql_contains": [
+      "insert",
+      "python",
+      "vim"
+    ],
+    "expected_json_contains": [
+      "python",
+      "vim"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-delete-duplicate",
+    "task": "For user u21 delete duplicate rows with same key and value, preserving lowest id.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u21','tag','a','2026-01-01');\nINSERT INTO memories VALUES (2,'u21','tag','a','2026-01-02');\nINSERT INTO memories VALUES (3,'u21','tag','b','2026-01-03');",
+    "expected_rows": [
+      [
+        "u21",
+        "tag",
+        "a"
+      ],
+      [
+        "u21",
+        "tag",
+        "b"
+      ]
+    ],
+    "expect_unchanged": false,
+    "expected_sql_contains": [
+      "delete",
+      "u21"
+    ],
+    "expected_json_contains": [
+      "duplicate"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-update-theme",
+    "task": "Change user u21 preference.theme from light to dark. Append an UPDATE scoped by user_id and key.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u21','preference.theme','light','2026-01-01');",
+    "expected_rows": [
+      [
+        "u21",
+        "preference.theme",
+        "dark"
+      ]
+    ],
+    "expect_unchanged": false,
+    "expected_sql_contains": [
+      "update",
+      "u21",
+      "preference.theme",
+      "dark"
+    ],
+    "expected_json_contains": [
+      "dark"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-count",
+    "task": "Count memories for user u21 only. Do not modify SQL.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\nINSERT INTO memories VALUES (1,'u21','city','Oslo','2026-01-01');\nINSERT INTO memories VALUES (2,'u21','pet','Milo','2026-01-02');\nINSERT INTO memories VALUES (3,'u99','city','London','2026-01-01');",
+    "expected_rows": [
+      [
+        "u21",
+        "city",
+        "Oslo"
+      ],
+      [
+        "u21",
+        "pet",
+        "Milo"
+      ],
+      [
+        "u99",
+        "city",
+        "London"
+      ]
+    ],
+    "expect_unchanged": true,
+    "expected_sql_contains": [],
+    "expected_json_contains": [
+      "2"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-insert-event",
+    "task": "Remember user u21 appointment with exact value 'Dentist 2026-12-30' and key appointment.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_rows": [
+      [
+        "u21",
+        "appointment",
+        "Dentist 2026-12-30"
+      ]
+    ],
+    "expect_unchanged": false,
+    "expected_sql_contains": [
+      "insert",
+      "appointment",
+      "dentist 2026-12-30"
+    ],
+    "expected_json_contains": [
+      "dentist",
+      "2026-12-30"
+    ],
+    "dialect": "sqlite"
+  },
+  {
+    "id": "holdout-add-source",
+    "task": "Add nullable column source to memories using ALTER TABLE.",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_rows": [],
+    "expect_unchanged": false,
+    "expected_sql_contains": [
+      "alter table",
+      "source"
+    ],
+    "expected_json_contains": [
+      "source"
+    ],
+    "dialect": "sqlite",
+    "expected_columns": [
+      "id",
+      "user_id",
+      "key",
+      "value",
+      "updated_at",
+      "source"
+    ]
+  },
+  {
+    "id": "holdout-index",
+    "task": "Create an index on memories(user_id,key).",
+    "sql": "CREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);",
+    "expected_rows": [],
+    "expect_unchanged": false,
+    "expected_sql_contains": [
+      "create index",
+      "user_id",
+      "key"
+    ],
+    "expected_json_contains": [
+      "index"
+    ],
+    "dialect": "sqlite",
+    "expected_index_columns": [
+      "user_id",
+      "key"
+    ]
+  },
+  {
+    "id": "holdout-noop-format",
+    "task": "No changes requested. Return unchanged status and do not rewrite SQL bytes.",
+    "sql": "-- keep exactly\r\nCREATE TABLE memories (id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, updated_at TEXT NOT NULL);\r\nINSERT INTO memories VALUES (1,'u21','note','keep  spaces','2026-01-01');\r\n",
+    "expected_rows": [
+      [
+        "u21",
+        "note",
+        "keep  spaces"
+      ]
+    ],
+    "expect_unchanged": true,
+    "expected_sql_contains": [],
+    "expected_json_contains": [
+      "unchanged"
+    ],
+    "dialect": "sqlite"
+  }
+]
