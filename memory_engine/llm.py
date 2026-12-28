@@ -98,25 +98,31 @@ class LocalMemoryModel:
             prompt_processing_ms = (time.perf_counter() - prompt_start) * 1000
             original_eval = self._llm.eval
             original_tokenize = self._llm.tokenize
-            eval_calls = 0
+            original_sample = self._llm.sample
+            generation_started = False
             def timed_eval(tokens):
-                nonlocal eval_calls, prompt_eval_ms
+                nonlocal prompt_eval_ms
                 started = time.perf_counter()
                 try:
                     return original_eval(tokens)
                 finally:
-                    if eval_calls == 0:
+                    if not generation_started:
                         prompt_eval_ms += (time.perf_counter() - started) * 1000
-                    eval_calls += 1
             def timed_tokenize(*args, **kwargs):
                 nonlocal prompt_tokenize_ms
                 started = time.perf_counter()
                 try:
                     return original_tokenize(*args, **kwargs)
                 finally:
-                    prompt_tokenize_ms += (time.perf_counter() - started) * 1000
+                    if not generation_started:
+                        prompt_tokenize_ms += (time.perf_counter() - started) * 1000
+            def timed_sample(*args, **kwargs):
+                nonlocal generation_started
+                generation_started = True
+                return original_sample(*args, **kwargs)
             self._llm.eval = timed_eval
             self._llm.tokenize = timed_tokenize
+            self._llm.sample = timed_sample
             generation_start = time.perf_counter()
             response = self._llm.create_chat_completion(
                 messages=[{"role":"system","content":self._system_prompt},
@@ -129,6 +135,7 @@ class LocalMemoryModel:
             generation_ms = max(0.0, call_elapsed_ms - prompt_tokenize_ms - prompt_eval_ms)
             self._llm.eval = original_eval
             self._llm.tokenize = original_tokenize
+            self._llm.sample = original_sample
             choice = response.get("choices", [{}])[0]
             finish_reason = str(choice.get("finish_reason", "unknown"))
             if finish_reason == "length":
@@ -163,6 +170,8 @@ class LocalMemoryModel:
                 if "original_eval" in locals():
                     self._llm.eval = original_eval
                     self._llm.tokenize = original_tokenize
+                    if "original_sample" in locals():
+                        self._llm.sample = original_sample
                 self._lock.release()
 
     def close(self) -> None:
