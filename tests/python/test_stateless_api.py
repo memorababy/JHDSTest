@@ -539,7 +539,14 @@ def test_real_model_retains_only_special_tokenized_fixed_prefix():
             add_bos=True, special=True,
         ))
         assert model._system_tokens == expected_prefix
-        assert len(expected_prefix) + MODEL_MAX_TOKENS + 32 + 128 <= MODEL_CONTEXT
+        user_prefix = json.dumps({
+            "task": "Inspect the supplied memory rows and answer the requested fact.",
+            "sql_dialect": "sqlite",
+            "sql_context": {"tables": [], "candidate_rows": []},
+        }, separators=(",", ":"))
+        user_tokens = llm.tokenize(user_prefix.encode("utf-8"), add_bos=False)
+        # Keep at least 128 tokens for retrieved rows plus generation and safety margin.
+        assert len(expected_prefix) + len(user_tokens) + 128 + MODEL_MAX_TOKENS + 32 <= MODEL_CONTEXT
 
         # Exercise the actual bundled GGUF once, then inspect the real llama.cpp KV/token state.
         model.generate(
