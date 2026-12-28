@@ -470,11 +470,11 @@ def test_prefix_cache_fallback_clears_incomplete_prompt_state():
     assert not np.any(llm.input_ids)
 
 
-def test_prompt_contains_four_independent_input_to_json_examples():
+def test_prompt_contains_six_independent_input_to_json_examples():
     from memory_engine.llm import SYSTEM_PROMPT, SYSTEM_PROMPT_NO_EXAMPLES
 
-    assert SYSTEM_PROMPT.count("Input:") == 4
-    assert SYSTEM_PROMPT.count("Output:") == 4
+    assert SYSTEM_PROMPT.count("Input:") == 6
+    assert SYSTEM_PROMPT.count("Output:") == 6
     assert '"operation":"insert"' in SYSTEM_PROMPT
     assert '"operation":"read"' in SYSTEM_PROMPT
     assert '"operation":"delete"' in SYSTEM_PROMPT
@@ -497,15 +497,15 @@ def test_chatml_prefix_uses_actual_newline_tokens_not_literal_backslash_n():
 
 
 def test_100kb_sql_retrieval_filters_user_before_512_row_limit():
-    schema = "CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT);\\n"
+    schema = "CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT);\n"
     values = []
     for i in range(600):
         values.append(f"({i+1},'u-noise-{i}','noise','noise-{i}','2026-12-27')")
     values.append("(601,'u-target','preference.theme','dark','2020-01-01')")
-    sql = (schema + "INSERT INTO memories(id,user_id,key,value,updated_at) VALUES " + ",".join(values) + ";\\n").encode()
+    sql = (schema + "INSERT INTO memories(id,user_id,key,value,updated_at) VALUES " + ",".join(values) + ";\n").encode()
     padding = 100_000 - len(sql)
     assert padding >= 4
-    sql += b"--" + b"x" * (padding - 4) + b"\\n"
+    sql += b"--" + b"x" * (padding - 3) + b"\\n"
     assert len(sql) == 100_000
 
     class CaptureModel:
