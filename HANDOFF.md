@@ -48,3 +48,10 @@ The changes above have been committed but have not yet passed a fresh CI run. In
 - Require fake oracle results of 30/30 main, 20/20 holdout and 100/100 synthetic timed requests.
 - Report real-model main/holdout accuracy and per-operation breakdown; 100/100 correctness; 1/10/100 KB average, p95 and max latency; peak RSS; prompt processing/tokenization/evaluation and generation timing; finish reasons; isolation and offline results.
 - If the model remains below target, keep the prompt examples and schema/context contract stable while iterating; do not weaken targets or merge.
+
+
+## Run history update — 2026-12-28
+
+- CI run [52275638211](https://github.com/memorababy/JHDSTest/actions/runs/52275638211) on commit `0aa6991` completed with failure: 64 passed, 1 failed. The failing 100 KB SQL retrieval fixture encoded literal backslash-n sequences in the schema, INSERT terminator and padding comment, so SQLite raised `unrecognized token: "\\"` before retrieval assertions. The real-GGUF fixed-prefix cache test passed. Fresh-clone/LFS integrity, offline-storage scan, CLI help and notebook syntax passed. Fake-model acceptance, prompt ablation and real-model benchmarking were skipped.
+- Corrected the fixture to use actual newline characters and `padding - 3`; retained the exact 100,000-byte assertion and retrieval oracle. Expanded prompt examples from four to six: insert, update, read, list, delete and count. Each example uses the live task/dialect/`sql_context.candidate_rows` shape with synthetic account data. Added regression assertions for update, list and candidate rows.
+- Changes are committed on the PR branch; no benchmark result is available yet for the expanded prompt. The new full CI run must validate the fixture and model token budget before accuracy, latency or RAM can be reported.
