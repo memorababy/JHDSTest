@@ -479,6 +479,9 @@ def test_prompt_contains_six_independent_input_to_json_examples():
     assert '"operation":"read"' in SYSTEM_PROMPT
     assert '"operation":"delete"' in SYSTEM_PROMPT
     assert '"operation":"count"' in SYSTEM_PROMPT
+    assert '"operation":"update"' in SYSTEM_PROMPT
+    assert '"operation":"list"' in SYSTEM_PROMPT
+    assert '"candidate_rows"' in SYSTEM_PROMPT
     assert SYSTEM_PROMPT_NO_EXAMPLES != SYSTEM_PROMPT
     assert "acct_73" not in SYSTEM_PROMPT_NO_EXAMPLES
 
