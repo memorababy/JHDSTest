@@ -21,7 +21,7 @@ Input: "How many records belong to acct_73?"
 Output: {"actions":[{"operation":"count","user_id":"acct_73"}]}
 No-op -> none/unchanged; absent fact -> none/unavailable. Return only {"actions":[...]}."""
 
-SYSTEM_PROMPT_NO_EXAMPLES = SYSTEM_PROMPT.split(chr(10) + "Examples:" + chr(10), 1)[0] + chr(10) + 'Return only {"actions":[...]} with one or two actions.'
+SYSTEM_PROMPT_NO_EXAMPLES = SYSTEM_PROMPT.split(chr(10) + "Examples (input -> exact action JSON):" + chr(10), 1)[0] + chr(10) + 'Return only {"actions":[...]} with one or two actions.'
 
 
 def _chatml_system_prefix(system_prompt: str) -> str:
