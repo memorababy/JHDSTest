@@ -480,7 +480,8 @@ def test_prompt_contains_four_independent_input_to_json_examples():
     assert '"operation":"read"' in SYSTEM_PROMPT
     assert '"operation":"delete"' in SYSTEM_PROMPT
     assert '"operation":"count"' in SYSTEM_PROMPT
-    assert "Examples:" not in SYSTEM_PROMPT_NO_EXAMPLES
+    assert SYSTEM_PROMPT_NO_EXAMPLES != SYSTEM_PROMPT
+    assert "acct_73" not in SYSTEM_PROMPT_NO_EXAMPLES
 
 
 def test_chatml_prefix_uses_actual_newline_tokens_not_literal_backslash_n():
