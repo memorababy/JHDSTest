@@ -11,7 +11,7 @@ import pytest
 import sqlglot
 
 from memory_engine.llm import MODEL_RESPONSE_SCHEMA
-from memory_engine.stateless import _model_context, append_sql_without_rewriting, build_multipart_response, build_sql_from_actions, validate_sql_in_memory
+from memory_engine.stateless import _model_context, append_sql_without_rewriting, build_multipart_response, build_sql_from_actions, process_request, validate_sql_in_memory
 
 
 NOOP_SQL = [
@@ -491,3 +491,33 @@ def test_chatml_prefix_uses_actual_newline_tokens_not_literal_backslash_n():
     actual = _chatml_system_prefix(prompt)
     assert actual == expected
     assert chr(92) + "n" not in actual
+
+
+def test_100kb_sql_retrieval_filters_user_before_512_row_limit():
+    schema = "CREATE TABLE memories(id INTEGER PRIMARY KEY,user_id TEXT,key TEXT,value TEXT,updated_at TEXT);\\n"
+    values = []
+    for i in range(600):
+        values.append(f"({i+1},'u-noise-{i}','noise','noise-{i}','2026-12-27')")
+    values.append("(601,'u-target','preference.theme','dark','2020-01-01')")
+    sql = (schema + "INSERT INTO memories(id,user_id,key,value,updated_at) VALUES " + ",".join(values) + ";\\n").encode()
+    padding = 100_000 - len(sql)
+    assert padding >= 3
+    sql += b"--" + b"x" * (padding - 3) + b"\\n"
+    assert len(sql) == 100_000
+
+    class CaptureModel:
+        context = None
+        def generate(self, task, context, dialect=None, context_build_ms=0.0):
+            self.context = json.loads(context)
+            return {"actions": [{"operation": "none", "status": "unchanged"}]}
+
+    model = CaptureModel()
+    output_sql, output_json, _ = process_request(
+        sql, "Read preference theme for user u-target.", model, "sqlite"
+    )
+    assert output_sql == sql
+    assert json.loads(output_json)["result"]["status"] == "unchanged"
+    assert model.context["candidate_rows"] == [{
+        "user_id": "u-target", "key": "preference.theme",
+        "value": "dark", "updated_at": "2020-01-01",
+    }]
