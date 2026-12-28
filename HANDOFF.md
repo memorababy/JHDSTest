@@ -55,3 +55,38 @@ The changes above have been committed but have not yet passed a fresh CI run. In
 - CI run [52275638211](https://github.com/memorababy/JHDSTest/actions/runs/52275638211) on commit `0aa6991` completed with failure: 64 passed, 1 failed. The failing 100 KB SQL retrieval fixture encoded literal backslash-n sequences in the schema, INSERT terminator and padding comment, so SQLite raised `unrecognized token: "\\"` before retrieval assertions. The real-GGUF fixed-prefix cache test passed. Fresh-clone/LFS integrity, offline-storage scan, CLI help and notebook syntax passed. Fake-model acceptance, prompt ablation and real-model benchmarking were skipped.
 - Corrected the fixture to use actual newline characters and `padding - 3`; retained the exact 100,000-byte assertion and retrieval oracle. Expanded prompt examples from four to six: insert, update, read, list, delete and count. Each example uses the live task/dialect/`sql_context.candidate_rows` shape with synthetic account data. Added regression assertions for update, list and candidate rows.
 - Changes are committed on the PR branch; no benchmark result is available yet for the expanded prompt. The new full CI run must validate the fixture and model token budget before accuracy, latency or RAM can be reported.
+
+## Real-model CI results — run 52288793258 — 2026-12-28
+
+- Run: [52288793258](https://github.com/memorababy/JHDSTest/actions/runs/52288793258), commit `6569222`, Qwen2.5-Coder 0.5B Instruct Q4_0, 2 model threads. Overall workflow **failed** because the real-model benchmark step exited 1 after producing its report. The report artifact is `stateless-memory-model-benchmark` (artifact ID `18048631055`).
+- Step outcomes: checkout + LFS **PASS**; Python 3.11 setup **PASS**; runtime/test dependency install **PASS**; fresh checkout/LFS/offline-storage verification **PASS**; Colab notebook syntax **PASS**; Python unit tests **PASS (66 passed, 3.02 s)**; deterministic fake-model acceptance (50 cases/100 requests) **PASS**; prompt-example ablation **PASS**; real-model accuracy/timing/isolation/offline benchmark **FAIL**; Qwen2.5-Coder vs Qwen3 comparison **SKIPPED**; benchmark artifact upload **PASS**; post-job Python setup **SKIPPED**; post-job checkout **PASS**; complete job **PASS** (cleanup status only; workflow conclusion remains failure).
+- Real model: main **20/30 (66.7%)**; holdout **16/20 (80.0%)**; timed workload **75/100 correct**, 25 failed. All 100 requests were **not** under 1,000 ms.
+- Client-observed localhost HTTP round-trip latency (request transfer, in-memory SQL execution/context extraction, inference, validation and streamed response):
+  | SQL size | Requests | Average | p95 | Max |
+  | --- | ---: | ---: | ---: | ---: |
+  | 1 KB | 34 | 1,248.76 ms | 1,429.61 ms | 1,438.76 ms |
+  | 10 KB | 33 | 1,264.49 ms | 1,443.37 ms | 1,502.01 ms |
+  | 100 KB | 33 | 1,244.46 ms | 1,430.95 ms | 1,436.02 ms |
+- Peak server RSS: **855.1 MB** (below the 1 GB limit); RSS after requests: **841.3 MB**.
+- Average rows per inference event: **0.935 retrieved**, **0.935 kept** (153 inference metric records; no retrieved rows were trimmed in the aggregate).
+- Accuracy by operation (passed/cases, main + holdout combined):
+  | Operation | Main | Holdout | Combined |
+  | --- | ---: | ---: | ---: |
+  | insert | 4/10 | 5/5 | 9/15 |
+  | update | 3/3 | 3/3 | 6/6 |
+  | delete | 1/1 | 1/1 | 2/2 |
+  | delete_duplicates | 0/1 | 0/1 | 0/2 |
+  | read | 6/6 | 3/3 | 9/9 |
+  | list | 0/2 | 1/2 | 1/4 |
+  | count | 0/1 | 0/1 | 0/2 |
+  | none | 4/4 | 2/2 | 6/6 |
+  | schema | 2/2 | 1/2 | 3/4 |
+- Prompt ablation (same model and same 30 main/20 holdout cases; examples toggle only):
+  | Prompt | Main | Holdout |
+  | --- | ---: | ---: |
+  | Without generic examples | 6/30 (20.0%) | 7/20 (35.0%) |
+  | With six generic examples | 20/30 (66.7%) | 16/20 (80.0%) |
+  With examples, mean generation time was 568.061 ms versus 1,540.071 ms without examples; mean prompt processing was 524.632 ms versus 423.856 ms. Ablation row means were 0.82 retrieved and 0.82 kept in both variants.
+- Isolation and statelessness checks passed: simultaneous requests isolated, zero wrong edits/data leaks/HTTP errors, and marker scan found no persisted SQL/task marker. Fresh checkout inference completed with outbound network blocked except loopback.
+- Acceptance assessment: peak RSS and isolation/offline gates passed. Main, holdout and timed correctness/latency gates **did not pass**. Keep PR #2 open and unmerged; do not weaken thresholds.
+
