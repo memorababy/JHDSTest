@@ -471,12 +471,15 @@ def test_prefix_cache_fallback_clears_incomplete_prompt_state():
     assert not np.any(llm.input_ids)
 
 
-def test_prompt_examples_and_128_token_generation_budget():
-    from memory_engine.config import MODEL_MAX_TOKENS
+def test_prompt_contains_four_independent_input_to_json_examples():
     from memory_engine.llm import SYSTEM_PROMPT, SYSTEM_PROMPT_NO_EXAMPLES
 
-    assert MODEL_MAX_TOKENS == 128
-    assert "list(user_id,field=" in SYSTEM_PROMPT
+    assert SYSTEM_PROMPT.count("Input:") == 4
+    assert SYSTEM_PROMPT.count("Output:") == 4
+    assert '"operation":"insert"' in SYSTEM_PROMPT
+    assert '"operation":"read"' in SYSTEM_PROMPT
+    assert '"operation":"delete"' in SYSTEM_PROMPT
+    assert '"operation":"count"' in SYSTEM_PROMPT
     assert "Examples:" not in SYSTEM_PROMPT_NO_EXAMPLES
 
 
@@ -502,7 +505,7 @@ def test_100kb_sql_retrieval_filters_user_before_512_row_limit():
     sql = (schema + "INSERT INTO memories(id,user_id,key,value,updated_at) VALUES " + ",".join(values) + ";\\n").encode()
     padding = 100_000 - len(sql)
     assert padding >= 3
-    sql += b"--" + b"x" * (padding - 3) + b"\\n"
+    sql += b"--" + b"x" * (padding - 4) + b"\\n"
     assert len(sql) == 100_000
 
     class CaptureModel:
@@ -521,3 +524,31 @@ def test_100kb_sql_retrieval_filters_user_before_512_row_limit():
         "user_id": "u-target", "key": "preference.theme",
         "value": "dark", "updated_at": "2020-01-01",
     }]
+
+
+def test_real_model_retains_only_special_tokenized_fixed_prefix():
+    import numpy as np
+    from memory_engine.config import MODEL_CONTEXT, MODEL_MAX_TOKENS
+    from memory_engine.llm import LocalMemoryModel, _chatml_system_prefix
+
+    model = LocalMemoryModel()
+    try:
+        llm = model._llm
+        expected_prefix = tuple(llm.tokenize(
+            _chatml_system_prefix(model._system_prompt).encode("utf-8"),
+            add_bos=True, special=True,
+        ))
+        assert model._system_tokens == expected_prefix
+        assert len(expected_prefix) + MODEL_MAX_TOKENS + 32 + 128 <= MODEL_CONTEXT
+
+        # Exercise the actual bundled GGUF once, then inspect the real llama.cpp KV/token state.
+        model.generate(
+            "Do not modify anything. Leave the supplied SQL unchanged.",
+            json.dumps({"tables": [], "candidate_rows": []}),
+            "sqlite",
+        )
+        assert llm.n_tokens == len(expected_prefix)
+        assert tuple(int(token) for token in llm.input_ids[:len(expected_prefix)]) == expected_prefix
+        assert not np.any(llm.input_ids[len(expected_prefix):])
+    finally:
+        model.close()
