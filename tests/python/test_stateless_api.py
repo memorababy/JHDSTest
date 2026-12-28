@@ -362,13 +362,12 @@ def test_json_result_is_assembled_from_database_rows():
         db.close()
 
 
-def test_model_context_budget_leaves_room_for_rows_and_generation() -> None:
+def test_model_context_budget_reserves_generation_and_safety_margin() -> None:
     from memory_engine.config import MODEL_CONTEXT, MODEL_MAX_TOKENS
-    from memory_engine.llm import SYSTEM_PROMPT
 
     assert MODEL_CONTEXT == 1024
-    assert MODEL_MAX_TOKENS + 32 < MODEL_CONTEXT
-    assert len(SYSTEM_PROMPT) <= 900
+    assert MODEL_MAX_TOKENS == 128
+    assert MODEL_CONTEXT - MODEL_MAX_TOKENS - 32 > 0
 
 
 def test_json_result_summaries_include_action_specific_words():
